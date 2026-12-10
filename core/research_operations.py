@@ -16,6 +16,8 @@ from zoneinfo import ZoneInfo
 import yaml
 from loguru import logger
 
+from core.krx_session import krx_session_hours
+
 ROOT = Path(__file__).resolve().parents[1]
 KST = ZoneInfo("Asia/Seoul")
 COMMANDS = {
@@ -51,7 +53,7 @@ def _collection_period(now):
     is_session = bool(len(_sessions(day, day, _calendar())))
     settings = load_settings()
     close = datetime.strptime(settings.get("trading", {}).get("market_close", "15:30"), "%H:%M").time()
-    settled = datetime.combine(local.date(), close, tzinfo=KST) + timedelta(minutes=30)
+    settled = krx_session_hours(local, regular_close=close).confirmed_at
     phase = "post_market" if is_session and local >= settled else "intraday" if is_session else "closed_day"
     return {"key": f"{day}:{phase}", "phase": phase, "is_trading_day": is_session,
             "expected_session": expected, "market_data_policy": "previous_session_only"}

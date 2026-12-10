@@ -34,10 +34,12 @@ from core.basket_risk import (
     RISK_EXIT_TAG,
     basket_risk_levels,
     evaluate_basket_stops,
+    skips_earnings_filter,
     symbols_in_reentry_cooldown,
 )
 from core.portfolio_manager import PortfolioManager
 from core.data_collector import DataCollector
+from core.krx_session import krx_session_hours
 from database.repositories import get_all_positions
 
 
@@ -445,7 +447,8 @@ class BasketRebalancer:
             from core.basket_observability import valuation_context
             now = datetime.now(_KST).replace(tzinfo=None)
             th = TradingHours(self.config)
-            if th.is_trading_day(now) and now.time() < th.market_open:
+            hours = krx_session_hours(now, regular_open=th.market_open, regular_close=th.market_close)
+            if th.is_trading_day(now) and now < hours.open_at:
                 logger.info("바스켓 '{}' 장전 — 오늘 NAV 측정 보류", self.basket_name)
                 return False
             snapshot = getattr(self, "_market_snapshot", None) or self._fetch_market_snapshot()
@@ -462,7 +465,9 @@ class BasketRebalancer:
                 )
                 return False
             day = self._nav_attribution_date()
-            context = valuation_context(snapshot, positions, now, day, th.market_close)
+            # 모의 계좌의 확정 종가는 마감 시점의 원장을 대조하는 수집기가 기록한다.
+            context = valuation_context(snapshot, positions, now, day, hours.close_at.time(),
+                                        allow_snapshot_close=self._is_live())
             context["allocation"] = self.diagnose_deployment(prices).get("allocation")
             context["plan_diagnostics"] = getattr(self, "_plan_diagnostics", [])
             ok = self.portfolio_mgr.save_daily_snapshot(
@@ -489,7 +494,7 @@ class BasketRebalancer:
 
             th = TradingHours(self.config)
             d = now
-            if th.is_trading_day(d) and d.time() < th.market_open:
+            if th.is_trading_day(d) and d < krx_session_hours(d, regular_open=th.market_open).open_at:
                 d -= timedelta(days=1)
             for _ in range(15):  # 최장 연휴 커버
                 if th.is_trading_day(d):
@@ -973,11 +978,27 @@ class BasketRebalancer:
                 return self._finalize_plan(integer_orders, summary, prices, positions, max_turnover_amount)
 
         # 1) 후보 거래를 먼저 모두 계산(회전율 예산 적용 전). 거래액은 실제 주문 명목금액 기준.
+        #
+        # band_trading: 허용 범위(drift_threshold)를 벗어난 종목만 목표로 되돌린다. 연기금·
+        # 운용사가 자산별 허용 범위를 두고 벗어난 자산만 조정하는 방식과 같다. 이 옵션이 없으면
+        # 배치율 미달로 리밸런싱이 켜지는 날 범위 안의 종목까지 전부 목표로 맞추는데, 보충 매수는
+        # 1주 단위 때문에 '목표 + 허용 범위'까지 사도록 되어 있어 산 종목을 며칠 뒤 '비중 초과'로
+        # 되파는 왕복이 생겼다(2026-10-23 POSCO 1주 매수 → 10-28 매도, 10-21 카카오 7주 매수 →
+        # 11-05 매도). 게다가 그때 계좌는 주식 비중이 목표보다 낮았다(49% vs 60%).
+        band_mode = bool(self.rebalance_cfg.get("band_trading", False))
+        drift_limit = float(self.rebalance_cfg.get("drift_threshold", 0.05))
         candidates: list[tuple[RebalanceOrder, float]] = []
         for symbol in targets:
             target_w = targets[symbol]
             actual_w = actuals.get(symbol, 0.0)
             drift = target_w - actual_w
+            if band_mode and abs(drift) < drift_limit:
+                if abs(drift) * investable >= min_trade:
+                    self._plan_diagnostics.append({
+                        "symbol": symbol, "code": "WITHIN_BAND", "gap_amount": abs(drift) * investable,
+                        "reason": f"비중 차이 {drift:+.1%}가 허용 범위 ±{drift_limit:.1%} 안",
+                    })
+                continue
             if drift > 0 and symbol in cooldown:
                 self._plan_diagnostics.append({"symbol": symbol, "code": "COOLDOWN", "reason": str(cooldown[symbol])})
                 logger.info(
@@ -1089,6 +1110,41 @@ class BasketRebalancer:
         shortfall = investable - projected_stock_value
         band = float(self.rebalance_cfg.get("deployment_band", 0.03)) * total_value
         already = {o.symbol for o in orders}
+        if band_mode and -shortfall > band and max_turnover_amount - total_trade_amount >= min_trade:
+            # 허용 범위 방식에서는 범위 안의 비중 초과 종목을 1)에서 팔지 않으므로, 주식 비중
+            # 자체가 목표를 넘은 경우는 여기서 줄인다(보충 매수와 대칭). 가장 많이 넘친 종목부터,
+            # 그 종목이 목표 - 허용 범위 밑으로 내려가지 않는 만큼만 판다.
+            remaining = -shortfall
+            logger.info(
+                "바스켓 '{}' 기존 주문 반영 후 투자금 {:,.0f}원 초과 (계획 {:.1%}, 목표 {:.1%}) — 넘친 종목부터 축소",
+                self.basket_name, remaining, projected_stock_value / total_value, self._stock_fraction(),
+            )
+            trims = []
+            for symbol, target_w in targets.items():
+                pos = pos_map.get(symbol)
+                price = prices.get(symbol, 0)
+                over_value = investable * (actuals.get(symbol, 0.0) - target_w)
+                if symbol in already or not pos or pos.quantity <= 0 or price <= 0 or over_value <= 0:
+                    continue
+                qty = min(pos.quantity, max(1, int(min_trade // price) + (1 if min_trade % price else 0)))
+                notional = qty * price
+                if notional < min_trade:
+                    continue
+                if investable > 0 and (investable * actuals.get(symbol, 0.0) - notional) / investable < target_w - drift_limit:
+                    continue
+                trims.append((-over_value, notional, symbol, qty, price))
+            trims.sort()
+            for _over, notional, symbol, qty, price in trims:
+                if remaining <= band:
+                    break
+                if notional > max_turnover_amount - total_trade_amount or abs(remaining - notional) >= abs(remaining):
+                    continue
+                orders.append(RebalanceOrder(
+                    symbol=symbol, action="SELL", quantity=qty, price=price,
+                    reason=f"배치율 초과 조정 (집계 {stock_value / total_value:.1%} → 설계 {self._stock_fraction():.1%})",
+                ))
+                remaining -= notional
+                total_trade_amount += notional
         if shortfall > band and max_turnover_amount - total_trade_amount >= min_trade:
             logger.info(
                 "바스켓 '{}' 기존 주문 반영 후 투자금 {:,.0f}원 부족 "
@@ -1098,7 +1154,6 @@ class BasketRebalancer:
                 self._stock_fraction(),
             )
             remaining = shortfall
-            drift_limit = float(self.rebalance_cfg.get("drift_threshold", 0.05))
             defensive = (self.basket.get("overlays") or {}).get("defensive_symbol")
             topups: list[tuple[float, float, str, int, float]] = []
             for symbol, target_w in targets.items():
@@ -1463,6 +1518,8 @@ class BasketRebalancer:
                         mark_prices=mark_prices or None,
                         # 계좌 낙폭 가드는 이 바스켓이 자기 낙폭 규칙을 켜 둔 경우에만 넘긴다.
                         basket_drawdown_rule=self._has_drawdown_rule(),
+                        # 실적일 매수 금지는 이 바스켓이 빼겠다고 정한 경우에만 뺀다.
+                        earnings_filter_exempt=skips_earnings_filter(self.basket),
                         decision_context={"price": order.decision_price, "at": order.decision_at, "source": "basket_plan"},
                     )
                 else:

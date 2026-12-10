@@ -2012,7 +2012,7 @@ def run_health_check() -> int:
     # 바스켓 paper 운영(트랙레코드) 상태 — 일일 사이클이 조용히 멈추면 여기서 드러난다.
     basket_operation = None
     try:
-        from datetime import date
+        from datetime import date, datetime, timedelta
         from core.basket_rebalancer import BasketRebalancer
         from database.models import get_session, PortfolioSnapshot
         from database.repositories import get_all_positions
@@ -2185,6 +2185,27 @@ def run_health_check() -> int:
                     )
         except Exception as ov_exc:
             logger.warning("위험 관리 입력 점검 실패: {}", ov_exc)
+        # 같은 종목이 같은 이유로 며칠째 매수 거부되는지 — 배치율 미달 경보만으로는 '왜 못
+        # 사는지'가 안 보였다(10/29~12/10 실적일 조회 실패로 41건 거부).
+        try:
+            from database.models import OperationEvent
+            from core.operator_health import repeated_rejection_notes
+
+            since = datetime.now() - timedelta(days=15)
+            sess = get_session()
+            try:
+                rows = (
+                    sess.query(OperationEvent.created_at, OperationEvent.strategy,
+                               OperationEvent.symbol, OperationEvent.message)
+                    .filter(OperationEvent.event_type == "ORDER_REJECTED",
+                            OperationEvent.created_at >= since)
+                    .all()
+                )
+            finally:
+                sess.close()
+            data_notes.extend(repeated_rejection_notes(list(rows), date.today()))
+        except Exception as rej_exc:
+            logger.warning("반복 매수 거부 점검 실패: {}", rej_exc)
         # 모델과 실제 DB 스키마가 어긋났는지 — 7/10 가짜 낙폭(옛 UNIQUE가 포지션을 삼킴)과
         # 같은 부류는 오류 없이 숫자만 틀리게 만든다.
         try:
@@ -2299,6 +2320,24 @@ def account_performance_points(account_key, snapshots, mode="paper"):
     return [(s.date, 1 + float(s.cumulative_return) / 100 if linked else float(s.total_value)) for s in snapshots]
 
 
+def _fetch_symbol_closes(symbol: str, start, end) -> dict:
+    """종목·ETF 종가를 {date: close}로. 실패하면 빈 dict(정책 기준 계산용)."""
+    from datetime import timedelta
+
+    try:
+        import FinanceDataReader as fdr
+
+        s = (start.date() if hasattr(start, "date") else start) - timedelta(days=7)
+        e = end.date() if hasattr(end, "date") else end
+        df = fdr.DataReader(str(symbol), s.isoformat(), e.isoformat())
+        if df is None or df.empty or "Close" not in df.columns:
+            return {}
+        return {idx.date(): float(v) for idx, v in df["Close"].items() if v is not None and float(v) > 0}
+    except Exception as exc:
+        logger.warning("정책 기준 종가 조회 실패 {}: {}", symbol, exc)
+        return {}
+
+
 def _fetch_benchmark_closes(start, end) -> dict:
     """벤치마크(KS11) 종가를 {date: close}로. 실패하면 빈 dict.
 
@@ -2330,6 +2369,68 @@ def _fetch_benchmark_closes(start, end) -> dict:
         return {}
 
 
+def _build_market_board_lines(now) -> list[str]:
+    """KODEX 200 약 1년 반 종가 + 시장 관찰 레이더 최신 자료로 국면판 문구를 만든다."""
+    from datetime import timedelta
+    from core.market_regime_board import build_regime_board, format_regime_board
+    from core.market_research import read_market_research
+
+    closes = _fetch_symbol_closes("069500", now - timedelta(days=560), now)
+    if not closes:
+        return []
+    days = sorted(closes)
+    research = read_market_research()
+    if research.get("status") == "unavailable":
+        research = None
+    board = build_regime_board([closes[d] for d in days], as_of=str(days[-1]), market_research=research)
+    return format_regime_board(board)
+
+
+def _build_stress_lines(basket_name: str, account_key: str, cash: float, now) -> list[str]:
+    """지금 보유 수량·최근 종가·현금으로 충격 시나리오 손실을 계산한다(주문 없음)."""
+    from datetime import date, timedelta
+    from core.basket_deploy import effective_stock_fraction
+    from core.basket_rebalancer import BasketRebalancer
+    from core.policy_benchmark import DEFAULT_EQUITY_BENCHMARK, policy_weights
+    from core.stress_scenarios import format_stress, replay_window_returns, run_stress
+    from database.repositories import get_all_positions
+
+    basket_cfg = BasketRebalancer._load_baskets_config().get(basket_name) or {}
+    config = Config.get()
+    defensive = str(((basket_cfg.get("overlays") or {}).get("defensive_symbol")) or "")
+    equity_symbol = str((basket_cfg.get("benchmark") or {}).get("equity_symbol") or DEFAULT_EQUITY_BENCHMARK)
+    from core.risk_overlays import parse_overlay_config
+
+    weights = policy_weights(basket_cfg, effective_stock_fraction(basket_cfg, config.risk_params))
+    # 위험 관리 규칙(추세 필터 등)이 켜진 바스켓은 지금 주식 비중이 규칙 상태에 따라 낮을 수
+    # 있다. 그때 '원래 비중까지 매수 필요'를 보여 주면 규칙과 반대로 읽히므로 생략한다.
+    overlays_on = parse_overlay_config(basket_cfg).any_enabled
+    equity_target = None if overlays_on else (sum(w for s, w in weights.items() if s != defensive) or None)
+    positions = []
+    crash_window = {}
+    for pos in get_all_positions(account_key, "paper"):
+        if not pos.quantity:
+            continue
+        recent = _fetch_symbol_closes(pos.symbol, now - timedelta(days=14), now)
+        if not recent:
+            continue
+        positions.append({"symbol": pos.symbol, "quantity": pos.quantity, "price": recent[max(recent)]})
+        crash_window[pos.symbol] = _fetch_symbol_closes(pos.symbol, date(2026, 6, 15), date(2026, 11, 30))
+    if not positions:
+        return []
+    replay = replay_window_returns(crash_window, date(2026, 6, 22), date(2026, 11, 25))
+    report = run_stress(
+        positions, cash, target_stock_fraction=equity_target,
+        defensive={defensive} if defensive else set(),
+        index_etfs={equity_symbol, "069500", "102110", "278530"},
+        replay_returns={"crash_2026": replay},
+    )
+    lines = format_stress(report)
+    if overlays_on:
+        lines.append("※ 위험 관리 규칙이 켜진 바스켓이라 충격 뒤 되돌림 매수는 규칙 상태를 따른다")
+    return lines
+
+
 def run_weekly_report() -> int:
     """주간 요약 리포트 — 판단 주기(주 1회) 다이제스트를 Discord로 발송.
 
@@ -2358,6 +2459,13 @@ def run_weekly_report() -> int:
     if not names:
         logger.warning("enabled 바스켓 없음 — 주간 리포트 생략")
         return 0
+
+    # 시장 국면판은 바스켓과 무관하므로 한 번만 만든다(참고용, 주문과 무관).
+    market_lines = None
+    try:
+        market_lines = _build_market_board_lines(now_kst)
+    except Exception as board_exc:
+        logger.warning("시장 국면판 생략: {}", board_exc)
 
     for name in names:
         try:
@@ -2473,8 +2581,33 @@ def run_weekly_report() -> int:
                             regime_note = "종가 평가와 같은 날짜의 KS11 자료 부족"
                     else:
                         regime_note = "KS11 종가 자료 없음 — 비교 보류"
+                # 정책 기준(같은 주식 비중의 지수 포트폴리오) 대비 일간 초과 수익의 변동 —
+                # 추적오차·정보비율. 기관이 운용 성과를 보는 기본 숫자다.
+                weights = ((eval_result or {}).get("metrics") or {}).get("policy_weights") or {}
+                if weights and len(close_points) >= 21:
+                    from core.policy_benchmark import active_risk, policy_daily_returns
+
+                    days = [_d(day) for day, _ in close_points]
+                    closes_by_symbol = {
+                        sym: _fetch_symbol_closes(sym, close_points[0][0], close_points[-1][0])
+                        for sym in weights
+                    }
+                    policy = dict(policy_daily_returns(days, weights, closes_by_symbol))
+                    account = {
+                        _d(cur[0]): (cur[1] / prev[1] - 1) * 100
+                        for prev, cur in zip(close_points, close_points[1:]) if prev[1] > 0
+                    }
+                    pairs = [(account[d], policy[d]) for d in days if d in account and d in policy]
+                    eval_result.setdefault("metrics", {})["active_risk"] = active_risk(pairs)
             except Exception as lens_exc:
                 logger.warning("국면/리스크 지표 생략: {}", lens_exc)
+
+            stress_lines = None
+            try:
+                if snaps:
+                    stress_lines = _build_stress_lines(name, key, float(snaps[-1].cash or 0.0), now_kst)
+            except Exception as stress_exc:
+                logger.warning("충격 시나리오 생략: {}", stress_exc)
 
             summary = build_weekly_summary(
                 basket_name=basket_name, eval_result=eval_result,
@@ -2482,6 +2615,7 @@ def run_weekly_report() -> int:
                 missing_days=missing_days, cycle_errors=cycle_errors,
                 regime=regime, risk=risk,
                 reconstructed_days=reconstructed_days, regime_note=regime_note,
+                stress_lines=stress_lines, market_lines=market_lines,
             )
             logger.info("\n{}", summary["text"])
             try:

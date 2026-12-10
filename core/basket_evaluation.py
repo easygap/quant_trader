@@ -166,6 +166,15 @@ def format_evaluation_report(result: dict[str, Any], basket_name: str = "") -> s
                 lines.append(f"    - 실행 격차 {exe:+.2f}%p (통제 가능: 미체결 슬롯·진입 타이밍·비용)")
             if comp is not None:
                 lines.append(f"    - 구성 격차 {comp:+.2f}%p (설계 수용: 균등가중 vs 시총지수)")
+        if m.get("policy_return_pct") is not None:
+            from core.policy_benchmark import format_attribution
+            label = " + ".join(f"{sym} {w:.0%}" for sym, w in (m.get("policy_weights") or {}).items())
+            label += f" + 현금 {max(0.0, 1 - sum((m.get('policy_weights') or {}).values())):.0%}"
+            lines.append("  정책 기준 대비:")
+            for text in format_attribution(m, policy_label=label, market_label=m.get("market_symbol") or "지수"):
+                lines.append(f"    {text}")
+            lines.append("    ※ 비중=정해 둔 현금·방어 자산이 만든 차이, 종목=같은 비중에서 지수 대신 고른 종목,"
+                         " 실행=주문·1주 단위·비용·거부" + ("·위험 관리 규칙" if m.get("attribution_includes_overlay") else ""))
     errors = m.get("paper_order_errors")
     if m.get("comparison_basis_note"):
         lines.append("  비교: " + m["comparison_basis_note"])
@@ -686,8 +695,12 @@ def collect_basket_paper_evaluation(
     # ≈ 0'으로 보이거나 엉뚱한 격차로 섞인다(kr_diversified_hold는 2026-08-07에 80% →
     # 60%, 10 → 9종목으로 바뀌었다). NAV·설계·벤치마크를 같은 창으로 다시 잰다.
     from core.risk_overlays import parse_overlay_config
-    if include_attribution and comparison and not parse_overlay_config(basket_cfg).any_enabled:
+    overlays_on = parse_overlay_config(basket_cfg).any_enabled
+    if include_attribution and comparison:
         from core.basket_deploy import effective_stock_fraction
+        # 위험 관리 규칙(오버레이)을 켠 바스켓은 규칙 없이 정해 둔 비중 그대로 들고 있었을
+        # 때를 '설계'로 본다. 그래야 실행 효과에 규칙이 더하거나 뺀 몫이 드러난다(기관이
+        # 전술 조정의 성과를 따로 재는 방식). 예전에는 이런 바스켓의 분해를 아예 건너뛰었다.
         design_fraction = effective_stock_fraction(basket_cfg, config.risk_params)
         holdings = basket_cfg.get("holdings") or {}
         window_start = date.fromisoformat(comparison["start"])
@@ -708,6 +721,36 @@ def collect_basket_paper_evaluation(
                 logger.warning("설계 포트폴리오 수익률 계산 실패: {}", exc)
                 design_return_pct = None  # 참고 지표 — 실패해도 평가는 진행
         gaps = decompose_return_gap(window_nav, design_return_pct, window_bench)
+        # 정책 기준(같은 주식 비중의 지수 포트폴리오)과 시장(주식 100%)을 같은 창으로 잰다.
+        try:
+            from core.data_collector import DataCollector
+            from core.policy_benchmark import attribution, policy_return_pct, policy_weights
+
+            weights = policy_weights(basket_cfg, design_fraction)
+            from core.policy_benchmark import DEFAULT_EQUITY_BENCHMARK
+            equity_symbol = str((basket_cfg.get("benchmark") or {}).get("equity_symbol") or DEFAULT_EQUITY_BENCHMARK)
+            needed = set(weights) | ({equity_symbol} if equity_symbol else set())
+            symbol_returns = {}
+            for symbol in needed:
+                try:
+                    symbol_returns[symbol] = DataCollector.fetch_benchmark_return(
+                        str(window_start), str(nav_end), symbol=symbol, exact_boundaries=True,
+                    )
+                except Exception:
+                    symbol_returns[symbol] = None
+            policy_pct = policy_return_pct(weights, symbol_returns)
+            market_pct = symbol_returns.get(equity_symbol) if equity_symbol else None
+            effects = attribution(window_nav, design_return_pct, policy_pct, market_pct)
+            result["metrics"].update({
+                "policy_weights": weights,
+                "policy_return_pct": policy_pct,
+                "market_return_pct": market_pct,
+                "market_symbol": equity_symbol,
+                "attribution_includes_overlay": bool(overlays_on),
+                **effects,
+            })
+        except Exception as exc:
+            logger.warning("정책 기준 계산 실패: {}", exc)
         result["metrics"]["design_return_pct"] = design_return_pct
         result["metrics"]["execution_gap_pct"] = gaps["execution_gap_pct"]
         result["metrics"]["composition_gap_pct"] = gaps["composition_gap_pct"]

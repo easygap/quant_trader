@@ -8,6 +8,7 @@ DART Open API 연동 (금융감독원 전자공시).
 from __future__ import annotations
 
 import json
+import os
 import statistics
 import urllib.error
 import urllib.parse
@@ -26,6 +27,21 @@ _CORP_CODE_CACHE_PATH = _PROJECT_ROOT / "data" / "dart_corpCode.zip"
 _CACHE_MAX_AGE_DAYS = 7
 
 
+def _dart_error(body: bytes) -> tuple[str, str]:
+    """DART 오류 응답(XML 또는 JSON)에서 상태 코드와 메시지를 꺼낸다."""
+    text = body[:2000].decode("utf-8", errors="replace")
+    try:
+        data = json.loads(text)
+        return str(data.get("status", "?")), str(data.get("message", ""))
+    except (json.JSONDecodeError, AttributeError):
+        pass
+    try:
+        root = ET.fromstring(text)
+        return (root.findtext("status") or "?").strip(), (root.findtext("message") or "").strip()
+    except ET.ParseError:
+        return "?", text[:80]
+
+
 class DartEarningsLoader:
     """Open DART API 클라이언트 (인증키 필수)."""
 
@@ -33,6 +49,7 @@ class DartEarningsLoader:
         self.api_key = (api_key or "").strip()
         self.base_url = "https://opendart.fss.or.kr/api"
         self._stock_to_corp: dict[str, str] | None = None
+        self.last_error = ""
 
     def _get_json(self, path: str, params: dict[str, str]) -> dict[str, Any] | None:
         if not self.api_key:
@@ -60,28 +77,43 @@ class DartEarningsLoader:
         return None
 
     def _refresh_corp_zip_if_needed(self) -> bool:
-        """corpCode.xml ZIP을 주기적으로 갱신."""
+        """corpCode.xml ZIP을 주기적으로 갱신.
+
+        DART는 인증키가 잘못되면 ZIP 대신 오류 XML(status 010 등)을 돌려준다. 예전에는 그
+        응답을 그대로 캐시에 덮어써서, 멀쩡하던 고유번호 목록이 사라지고 이후 모든 조회가
+        'corp code missing'이 됐다(2026-10 말). ZIP이 아니면 저장하지 않고 이유를 남긴다.
+        """
         _CORP_CODE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        need_fetch = True
-        if _CORP_CODE_CACHE_PATH.exists():
+        cache_ok = _CORP_CODE_CACHE_PATH.exists() and zipfile.is_zipfile(_CORP_CODE_CACHE_PATH)
+        if cache_ok:
             age = datetime.now().timestamp() - _CORP_CODE_CACHE_PATH.stat().st_mtime
             if age < _CACHE_MAX_AGE_DAYS * 86400:
-                need_fetch = False
-        if not need_fetch:
-            return True
+                return True
         if not self.api_key:
-            return False
+            return cache_ok
         url = f"{self.base_url}/corpCode.xml?crtfc_key={urllib.parse.quote(self.api_key)}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "quant_trader/1.0"})
             with urllib.request.urlopen(req, timeout=60) as resp:
                 data = resp.read()
-            _CORP_CODE_CACHE_PATH.write_bytes(data)
-            logger.info("DART corpCode.xml 캐시 저장: {}", _CORP_CODE_CACHE_PATH)
-            return True
         except (urllib.error.URLError, OSError) as e:
             logger.warning("DART corpCode.xml 다운로드 실패: {}", e)
-            return _CORP_CODE_CACHE_PATH.exists()
+            return cache_ok
+        if not data.startswith(b"PK"):
+            status, message = _dart_error(data)
+            self.last_error = f"DART 응답 오류 status={status} {message}".strip()
+            logger.warning("DART corpCode.xml 대신 오류 응답을 받아 캐시를 바꾸지 않음: {}", self.last_error)
+            return cache_ok
+        tmp = _CORP_CODE_CACHE_PATH.with_suffix(".zip.tmp")
+        tmp.write_bytes(data)
+        if not zipfile.is_zipfile(tmp):
+            tmp.unlink(missing_ok=True)
+            self.last_error = "DART corpCode.xml 응답이 올바른 ZIP이 아님"
+            logger.warning(self.last_error)
+            return cache_ok
+        os.replace(tmp, _CORP_CODE_CACHE_PATH)
+        logger.info("DART corpCode.xml 캐시 저장: {}", _CORP_CODE_CACHE_PATH)
+        return True
 
     def _load_stock_to_corp_map(self) -> dict[str, str]:
         if self._stock_to_corp is not None:

@@ -890,6 +890,50 @@ def get_latest_peak_value(
 # 외부 현금 흐름 (입금/출금) — 적립식 지원 (docs/POCKET_TRACK_PLAN.md §4)
 # =============================================================
 
+def _mask_unavailable_close_returns(session, account_key, mode, rows):
+    """종가 간 변동 중 직전 거래일 종가와 연결되는 값만 일간 수익률로 제공한다."""
+    if mode != "paper" or not (account_key or "").startswith("basket_rebalance:"):
+        return
+    closes = [r for r in rows if r["kind"] == "close" and "daily_return_available" in r["context"]]
+    if not closes:
+        return
+
+    from sqlalchemy import func
+    from yaml import YAMLError
+    from core.krx_session import previous_krx_session, read_krx_holidays
+    from database.models import PortfolioValuation
+
+    try:
+        holidays = read_krx_holidays()
+        years = {datetime.fromisoformat(day).year for day in holidays}
+    except (OSError, ValueError, TypeError, YAMLError) as exc:
+        logger.warning("휴장일 자료를 읽을 수 없어 바스켓 일간 수익률 확인을 보류합니다 ({})", type(exc).__name__)
+        holidays, years = set(), set()
+
+    # 복구로 나중에 추가된 종가가 과거 행의 일간 수익률을 소급해 만들지 않게 한다.
+    close_day = func.date(PortfolioValuation.date)
+    earliest_closes = session.query(close_day, func.min(PortfolioValuation.id)).filter(
+        PortfolioValuation.mode == mode, PortfolioValuation.account_key == account_key,
+        PortfolioValuation.kind == "close",
+    ).group_by(close_day)
+    first_ids = {str(day): first_id for day, first_id in earliest_closes}
+    for row in closes:
+        day = datetime.fromisoformat(row["date"]).date()
+        previous = previous_krx_session(day, holidays)
+        prior_id = first_ids.get(previous.isoformat())
+        context = row["context"]
+        session_confirmed = (day.year in years and previous.year in years
+                             and day.weekday() < 5 and day.isoformat() not in holidays)
+        prior_existed = prior_id is not None and ("id" not in row or prior_id < row["id"])
+        linked_to_previous = ("first_close_in_series" not in context
+                              or str(context.get("baseline_measured_at"))[:10] == previous.isoformat())
+        if (session_confirmed and prior_existed and linked_to_previous
+                and context["daily_return_available"] is True and row["daily_return"] is not None):
+            continue
+        row["daily_return"] = None
+        context["daily_return_available"] = False
+
+
 def _append_valuation(session, snapshot, context, measured_at):
     import hashlib
     import json
@@ -918,6 +962,7 @@ def _append_valuation(session, snapshot, context, measured_at):
         "cumulative_return": snapshot.cumulative_return, "daily_return": snapshot.daily_return,
         "mdd": snapshot.mdd, "context": context,
     }
+    _mask_unavailable_close_returns(session, snapshot.account_key, snapshot.mode, [payload])
     fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
     if session.query(PortfolioValuation.id).filter_by(fingerprint=fingerprint).first():
         return
@@ -925,7 +970,7 @@ def _append_valuation(session, snapshot, context, measured_at):
         mode=snapshot.mode, account_key=snapshot.account_key, date=snapshot.date,
         measured_at=measured_at, kind=kind, total_value=snapshot.total_value,
         cash=snapshot.cash, cumulative_return=snapshot.cumulative_return,
-        daily_return=snapshot.daily_return, mdd=snapshot.mdd,
+        daily_return=payload["daily_return"], mdd=snapshot.mdd,
         detail=json.dumps(context, ensure_ascii=False, allow_nan=False), fingerprint=fingerprint,
     ))
 
@@ -945,11 +990,13 @@ def get_portfolio_valuations(account_key: str, mode: str = "paper", *, kind=None
         if day is not None:
             d = datetime.fromisoformat(str(day)[:10])
             q = q.filter(PortfolioValuation.date == d)
-        return [{"id": r.id, "date": r.date.isoformat(), "measured_at": r.measured_at.isoformat(),
+        rows = [{"id": r.id, "date": r.date.isoformat(), "measured_at": r.measured_at.isoformat(),
                  "recorded_at": r.recorded_at.isoformat(), "kind": r.kind, "total_value": r.total_value,
                  "cash": r.cash, "cumulative_return": r.cumulative_return, "daily_return": r.daily_return,
                  "mdd": r.mdd, "context": json.loads(r.detail or "{}")}
                 for r in q.order_by(PortfolioValuation.date, PortfolioValuation.measured_at, PortfolioValuation.id).all()]
+        _mask_unavailable_close_returns(session, account_key, _ledger_mode(mode), rows)
+        return rows
     finally:
         session.close()
 

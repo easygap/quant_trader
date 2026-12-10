@@ -11,6 +11,8 @@ from pathlib import Path
 import sqlite3
 from zoneinfo import ZoneInfo
 
+from core.krx_session import krx_session_hours
+
 KST = ZoneInfo("Asia/Seoul")
 DIRECT_CLOSE_METHOD = "observed_close_to_close_start_period_flows"
 
@@ -47,17 +49,15 @@ def _finalize_basket_closes(rebalancer, now=None):
     candidates = {}
     for v in valuations:
         day = v["date"][:10]
-        cutoff = datetime.combine(datetime.fromisoformat(day).date(), calendar.market_close)
-        # Give the provider at least 30 minutes to finalize today's daily bar.
-        if (v["kind"] == "intraday" and day not in closed and now >= cutoff + timedelta(minutes=30)
-                and calendar.is_trading_day(cutoff)
-                and datetime.fromisoformat(v["measured_at"]) <= cutoff):
-            candidates[day] = v
+        hours = krx_session_hours(datetime.fromisoformat(day), regular_close=calendar.market_close)
+        if (v["kind"] == "intraday" and day not in closed and now >= hours.confirmed_at
+                and calendar.is_trading_day(hours.close_at)
+                and datetime.fromisoformat(v["measured_at"]) <= hours.close_at):
+            candidates[day] = v, hours.close_at
     flows = get_cash_flows(key, "paper")
     saved = []
-    for day, baseline in sorted(candidates.items()):
+    for day, (baseline, cutoff) in sorted(candidates.items()):
         boundary = datetime.fromisoformat(baseline["measured_at"])
-        cutoff = datetime.combine(boundary.date(), calendar.market_close)
         context = baseline["context"]
         if "positions" not in context:
             continue
@@ -300,8 +300,9 @@ def collect_basket_closes(config=None, *, now=None, collector_factory=None):
     config = config or Config.get()
     observed = _local(now or datetime.now(KST))
     calendar = TradingHours(config)
-    cutoff = datetime.combine(observed.date(), calendar.market_close)
-    ready = calendar.is_trading_day(observed) and observed >= cutoff + timedelta(minutes=30)
+    hours = krx_session_hours(observed, regular_close=calendar.market_close)
+    cutoff = hours.close_at
+    ready = calendar.is_trading_day(observed) and observed >= hours.confirmed_at
     completed = observed if ready else observed - timedelta(days=1)
     while not calendar.is_trading_day(completed):
         completed -= timedelta(days=1)

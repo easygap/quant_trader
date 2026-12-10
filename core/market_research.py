@@ -20,6 +20,8 @@ import numpy as np
 import pandas as pd
 import yaml
 
+from core.krx_session import previous_krx_session, read_krx_holidays
+
 ROOT = Path(__file__).resolve().parents[1]
 KST = ZoneInfo("Asia/Seoul")
 SCHEMA_VERSION = 1
@@ -67,13 +69,7 @@ def _validate_config(config: dict) -> None:
 def _calendar(holidays=None) -> set[str]:
     if holidays is not None:
         return {str(day)[:10] for day in holidays}
-    path = ROOT / "config" / "holidays.yaml"
-    # Read-only: the research path must never trigger a calendar update.
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    values = data.get("holidays", data.get("dates", []))
-    if not isinstance(values, list) or not values:
-        raise ValueError("trading holiday calendar is missing")
-    return {str(day)[:10] for day in values}
+    return read_krx_holidays(ROOT / "config" / "holidays.yaml")
 
 
 def expected_session(now=None, *, holidays=None) -> str:
@@ -81,10 +77,7 @@ def expected_session(now=None, *, holidays=None) -> str:
     days = _calendar(holidays)
     if holidays is None and str(current.year) not in {d[:4] for d in days}:
         raise ValueError("trading holiday calendar does not cover this year")
-    previous = current - timedelta(days=1)
-    while previous.weekday() >= 5 or previous.isoformat() in days:
-        previous -= timedelta(days=1)
-    return previous.isoformat()
+    return previous_krx_session(current, days).isoformat()
 
 
 def _sessions(start: str, end: str, holidays: set[str]) -> pd.DatetimeIndex:

@@ -309,6 +309,52 @@ def summarize_contribution_plan(
     }
 
 
+def repeated_rejection_notes(
+    events: list[tuple[Any, Any, Any, Any]],
+    today: Any,
+    *,
+    min_days: int = 3,
+    window_days: int = 14,
+    limit: int = 5,
+) -> list[str]:
+    """같은 종목의 매수가 같은 이유로 며칠째 거부되는지 찾는다.
+
+    events: (created_at, strategy, symbol, message) 목록. message는 '매수 거부 {종목}: {사유}' 형식.
+    배치율 미달 경보는 '주식이 모자라다'만 알려 주고 왜 못 사는지는 보여 주지 않았다.
+    2026-10-29부터 6주 동안 대형주 계좌 매수 41건이 '실적일 조회 불가'로 거부됐는데 아침
+    점검에는 배치율 미달만 보였다. 사유를 묶어 '며칠째 같은 이유'로 보여 준다.
+    """
+    def _day(value: Any):
+        if hasattr(value, "date") and callable(getattr(value, "date")):
+            return value.date()
+        return value
+
+    today_d = _day(today)
+    groups: dict[tuple[str, str, str], set] = {}
+    for created_at, strategy, symbol, message in events or []:
+        day = _day(created_at)
+        if day is None or today_d is None or (today_d - day).days > window_days:
+            continue
+        text = str(message or "")
+        cause = text.split(": ", 1)[1] if ": " in text else text
+        cause = cause.split(":", 1)[0].strip() or "사유 미상"
+        key = (str(strategy or "-"), str(symbol or "-"), cause[:60])
+        groups.setdefault(key, set()).add(day)
+    repeated = sorted(
+        ((len(days), min(days), max(days), key) for key, days in groups.items() if len(days) >= min_days),
+        reverse=True,
+    )
+    notes = []
+    for count, first, last, (strategy, symbol, cause) in repeated[:limit]:
+        account = strategy.split(":", 1)[-1]
+        notes.append(
+            f"'{account}' {symbol} 매수가 {count}일째 같은 이유로 거부됨({first}~{last}): {cause}"
+        )
+    if len(repeated) > limit:
+        notes.append(f"같은 이유로 반복 거부된 종목 {len(repeated) - limit}건 더 있음")
+    return notes
+
+
 def summarize_basket_operation(
     enabled_baskets: list[str],
     last_snapshot_date: Any,

@@ -45,6 +45,11 @@ except ImportError:
     HAS_YF = False
     logger.warning("yfinance가 설치되지 않았습니다. pip install yfinance")
 
+if HAS_YF:
+    from core.tls_paths import ensure_curl_ca_bundle
+
+    ensure_curl_ca_bundle()
+
 from database.repositories import save_stock_prices, get_stock_prices
 
 
