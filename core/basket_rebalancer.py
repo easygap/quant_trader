@@ -978,11 +978,27 @@ class BasketRebalancer:
                 return self._finalize_plan(integer_orders, summary, prices, positions, max_turnover_amount)
 
         # 1) 후보 거래를 먼저 모두 계산(회전율 예산 적용 전). 거래액은 실제 주문 명목금액 기준.
+        #
+        # band_trading: 허용 범위(drift_threshold)를 벗어난 종목만 목표로 되돌린다. 연기금·
+        # 운용사가 자산별 허용 범위를 두고 벗어난 자산만 조정하는 방식과 같다. 이 옵션이 없으면
+        # 배치율 미달로 리밸런싱이 켜지는 날 범위 안의 종목까지 전부 목표로 맞추는데, 보충 매수는
+        # 1주 단위 때문에 '목표 + 허용 범위'까지 사도록 되어 있어 산 종목을 며칠 뒤 '비중 초과'로
+        # 되파는 왕복이 생겼다(2026-10-23 POSCO 1주 매수 → 10-28 매도, 10-21 카카오 7주 매수 →
+        # 11-05 매도). 게다가 그때 계좌는 주식 비중이 목표보다 낮았다(49% vs 60%).
+        band_mode = bool(self.rebalance_cfg.get("band_trading", False))
+        drift_limit = float(self.rebalance_cfg.get("drift_threshold", 0.05))
         candidates: list[tuple[RebalanceOrder, float]] = []
         for symbol in targets:
             target_w = targets[symbol]
             actual_w = actuals.get(symbol, 0.0)
             drift = target_w - actual_w
+            if band_mode and abs(drift) < drift_limit:
+                if abs(drift) * investable >= min_trade:
+                    self._plan_diagnostics.append({
+                        "symbol": symbol, "code": "WITHIN_BAND", "gap_amount": abs(drift) * investable,
+                        "reason": f"비중 차이 {drift:+.1%}가 허용 범위 ±{drift_limit:.1%} 안",
+                    })
+                continue
             if drift > 0 and symbol in cooldown:
                 self._plan_diagnostics.append({"symbol": symbol, "code": "COOLDOWN", "reason": str(cooldown[symbol])})
                 logger.info(
@@ -1094,6 +1110,41 @@ class BasketRebalancer:
         shortfall = investable - projected_stock_value
         band = float(self.rebalance_cfg.get("deployment_band", 0.03)) * total_value
         already = {o.symbol for o in orders}
+        if band_mode and -shortfall > band and max_turnover_amount - total_trade_amount >= min_trade:
+            # 허용 범위 방식에서는 범위 안의 비중 초과 종목을 1)에서 팔지 않으므로, 주식 비중
+            # 자체가 목표를 넘은 경우는 여기서 줄인다(보충 매수와 대칭). 가장 많이 넘친 종목부터,
+            # 그 종목이 목표 - 허용 범위 밑으로 내려가지 않는 만큼만 판다.
+            remaining = -shortfall
+            logger.info(
+                "바스켓 '{}' 기존 주문 반영 후 투자금 {:,.0f}원 초과 (계획 {:.1%}, 목표 {:.1%}) — 넘친 종목부터 축소",
+                self.basket_name, remaining, projected_stock_value / total_value, self._stock_fraction(),
+            )
+            trims = []
+            for symbol, target_w in targets.items():
+                pos = pos_map.get(symbol)
+                price = prices.get(symbol, 0)
+                over_value = investable * (actuals.get(symbol, 0.0) - target_w)
+                if symbol in already or not pos or pos.quantity <= 0 or price <= 0 or over_value <= 0:
+                    continue
+                qty = min(pos.quantity, max(1, int(min_trade // price) + (1 if min_trade % price else 0)))
+                notional = qty * price
+                if notional < min_trade:
+                    continue
+                if investable > 0 and (investable * actuals.get(symbol, 0.0) - notional) / investable < target_w - drift_limit:
+                    continue
+                trims.append((-over_value, notional, symbol, qty, price))
+            trims.sort()
+            for _over, notional, symbol, qty, price in trims:
+                if remaining <= band:
+                    break
+                if notional > max_turnover_amount - total_trade_amount or abs(remaining - notional) >= abs(remaining):
+                    continue
+                orders.append(RebalanceOrder(
+                    symbol=symbol, action="SELL", quantity=qty, price=price,
+                    reason=f"배치율 초과 조정 (집계 {stock_value / total_value:.1%} → 설계 {self._stock_fraction():.1%})",
+                ))
+                remaining -= notional
+                total_trade_amount += notional
         if shortfall > band and max_turnover_amount - total_trade_amount >= min_trade:
             logger.info(
                 "바스켓 '{}' 기존 주문 반영 후 투자금 {:,.0f}원 부족 "
@@ -1103,7 +1154,6 @@ class BasketRebalancer:
                 self._stock_fraction(),
             )
             remaining = shortfall
-            drift_limit = float(self.rebalance_cfg.get("drift_threshold", 0.05))
             defensive = (self.basket.get("overlays") or {}).get("defensive_symbol")
             topups: list[tuple[float, float, str, int, float]] = []
             for symbol, target_w in targets.items():

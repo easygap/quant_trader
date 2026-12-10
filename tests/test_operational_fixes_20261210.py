@@ -8,14 +8,19 @@
 2) DART가 돌려준 인증키 오류 응답을 고유번호 ZIP 캐시에 그대로 덮어썼다.
 3) 바스켓의 비중 맞춤 매수에도 단기 매매용 실적일 필터가 조회 실패 시 막는 방식으로 걸렸다.
 
+같은 기간 계획기는 1주 단위 보충 매수로 산 종목을 며칠 뒤 '비중 초과'로 되팔았다.
 """
 from __future__ import annotations
 
 import io
 import zipfile
 from datetime import date, datetime
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
+
+from core.basket_rebalancer import BasketRebalancer
 
 
 # ---------------------------------------------------------------- 인증서 경로
@@ -153,13 +158,14 @@ def test_skips_earnings_filter_reads_basket_policy():
     assert skips_earnings_filter({"risk": {"earnings_filter": "모름"}}) is False
 
 
-def test_hold_basket_config_skips_earnings():
+def test_hold_basket_config_skips_earnings_and_trades_on_bands():
     import yaml
     from pathlib import Path
 
     cfg = yaml.safe_load(Path("config/baskets.yaml").read_text(encoding="utf-8"))["baskets"]
     hold = cfg["kr_diversified_hold"]
     assert hold["risk"]["earnings_filter"] == "skip"
+    assert hold["rebalance"]["band_trading"] is True
     # 적립 계좌는 ETF라 원래 실적 필터 대상이 아니다. 설정을 바꾸지 않는다.
     assert "earnings_filter" not in (cfg["kr_pocket"].get("risk") or {})
 
@@ -210,6 +216,113 @@ def test_exemption_needs_weight_policy(monkeypatch):
 
     assert result["success"] is False
     assert result["earnings_filter_blocked"] is True
+
+
+# ---------------------------------------------------------------- 허용 범위 리밸런싱
+
+def _pos(symbol, avg_price, quantity):
+    return SimpleNamespace(symbol=symbol, avg_price=avg_price, quantity=quantity)
+
+
+def _rebalancer(monkeypatch, *, holdings, positions, total_value, band_trading=True,
+                cooldown=None, target_stock_weight=0.60, min_trade=200_000):
+    rb = BasketRebalancer.__new__(BasketRebalancer)
+    rb.basket_name = "t"
+    rb.basket = {"target_stock_weight": target_stock_weight, "risk": {}}
+    rb.holdings = holdings
+    rb.account_key = "acct"
+    rb.execution_strategy = "acct"
+    rb.rebalance_cfg = {
+        "min_trade_amount": min_trade, "max_turnover_ratio": 0.15,
+        "drift_threshold": 0.08, "deployment_band": 0.03, "band_trading": band_trading,
+    }
+    rb._target_stock_weight = target_stock_weight
+    rb._risk_params = {"diversification": {"min_cash_ratio": 0.0}}
+    rb.config = MagicMock()
+    rb.config.trading = {"mode": "paper"}
+    rb.portfolio_mgr = MagicMock()
+    rb.portfolio_mgr.get_portfolio_summary.return_value = {"total_value": total_value}
+    monkeypatch.setattr("core.basket_rebalancer.get_all_positions", lambda **kw: positions)
+    monkeypatch.setattr("core.basket_rebalancer.symbols_in_reentry_cooldown", lambda *a, **k: dict(cooldown or {}))
+    return rb
+
+
+def _oct28_book():
+    """2026-10-28 장부를 단순화: 9종목 중 3종목 손절 쿨다운, POSCO는 범위 안 초과."""
+    names = ["005930", "035420", "005380", "051910", "005490", "055550", "035720", "012330", "105560"]
+    holdings = {s: 1 / 9 for s in names}
+    prices = {"005930": 213_000, "035420": 230_000, "005380": 296_000, "051910": 300_000,
+              "005490": 283_000, "055550": 91_500, "035720": 31_100, "012330": 300_000,
+              "105560": 160_000}
+    positions = [
+        _pos("005490", 333_750, 3),   # 849,000원 — 슬리브 목표 562,000원보다 많다(-5.7%p)
+        _pos("035420", 229_500, 3),   # 690,000
+        _pos("051910", 302_167, 2),   # 600,000
+        _pos("055550", 97_100, 6),    # 549,000
+        _pos("035720", 35_537, 18),   # 559,800
+        _pos("105560", 156_000, 3),   # 480,000
+    ]
+    cooldown = {"005930": "60일 재진입 차단", "005380": "60일 재진입 차단", "012330": "60일 재진입 차단"}
+    return holdings, prices, positions, cooldown
+
+
+def test_underdeployed_account_does_not_sell_inside_band(monkeypatch):
+    holdings, prices, positions, cooldown = _oct28_book()
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions,
+                     total_value=8_430_000, cooldown=cooldown)
+
+    should, reason = rb.should_rebalance(prices)
+    orders = rb.plan_rebalance(prices)
+
+    assert should is True and "배치율" in reason
+    assert [o for o in orders if o.action == "SELL"] == []
+    codes = {d["symbol"]: d["code"] for d in rb._plan_diagnostics}
+    assert codes.get("005490") == "WITHIN_BAND"
+
+
+def test_legacy_mode_still_trims_inside_band(monkeypatch):
+    """옵션을 켜지 않은 바스켓은 예전 동작 그대로다(10/28에 실제로 일어난 매도)."""
+    holdings, prices, positions, cooldown = _oct28_book()
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions,
+                     total_value=8_430_000, cooldown=cooldown, band_trading=False)
+
+    orders = rb.plan_rebalance(prices)
+
+    assert [(o.symbol, o.action, o.quantity) for o in orders if o.action == "SELL"] == [("005490", "SELL", 1)]
+
+
+def test_out_of_band_name_is_still_corrected(monkeypatch):
+    holdings = {"A": 0.5, "B": 0.5}
+    prices = {"A": 10_000, "B": 10_000}
+    # 주식 슬리브 600만 원: A 400만(66.7%), B 200만(33.3%) → 각각 ±16.7%p
+    positions = [_pos("A", 10_000, 400), _pos("B", 10_000, 200)]
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions, total_value=10_000_000)
+
+    orders = rb.plan_rebalance(prices)
+
+    actions = {(o.symbol, o.action) for o in orders}
+    assert ("A", "SELL") in actions and ("B", "BUY") in actions
+
+
+def test_overdeployed_account_trims_largest_overweight_first(monkeypatch):
+    holdings = {"A": 1 / 3, "B": 1 / 3, "C": 1 / 3}
+    prices = {"A": 10_000, "B": 10_000, "C": 10_000}
+    # 총 1,000만, 주식 690만(69%) vs 목표 60%. 종목별로는 모두 허용 범위(8%p) 안.
+    positions = [_pos("A", 10_000, 240), _pos("B", 10_000, 230), _pos("C", 10_000, 220)]
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions, total_value=10_000_000)
+
+    should, _ = rb.should_rebalance(prices)
+    orders = rb.plan_rebalance(prices)
+
+    assert should is True
+    sells = [o for o in orders if o.action == "SELL"]
+    assert sells and sells[0].symbol == "A"
+    assert all("배치율 초과" in o.reason for o in sells)
+    assert not [o for o in orders if o.action == "BUY"]
+    sold = sum(o.quantity * o.price for o in sells)
+    stock_after = 6_900_000 - sold
+    # 목표(600만)에서 밴드(30만) 안으로 들어오되 목표 밑으로 크게 내려가지 않는다.
+    assert 5_700_000 <= stock_after <= 6_300_000
 
 
 # ---------------------------------------------------------------- 헬스: 반복 거부
