@@ -2,6 +2,7 @@
 
 import copy
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -200,10 +201,12 @@ def test_examples_have_no_fabricated_precise_publication_timestamps():
 def test_cli_real_import_and_read_without_database(tmp_path):
     directory = tmp_path / "journal"
     command = [sys.executable, str(_ROOT / "tools/research_evidence.py"), "--journal-dir", str(directory)]
+    # 윈도에서는 자식 프로세스 출력이 cp949로 나가 '—' 같은 문자에서 죽는다.
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     original = (_ROOT / "config/research_theses.json").read_bytes()
-    result = subprocess.run(command + ["import", str(_ROOT / "config/research_theses.json")], capture_output=True, text=True, encoding="utf-8", check=True)
+    result = subprocess.run(command + ["import", str(_ROOT / "config/research_theses.json")], capture_output=True, text=True, encoding="utf-8", check=True, env=env)
     assert json.loads(result.stdout)["imported"] == 2
-    result = subprocess.run(command + ["list", "--json"], capture_output=True, text=True, encoding="utf-8", check=True)
+    result = subprocess.run(command + ["list", "--json"], capture_output=True, text=True, encoding="utf-8", check=True, env=env)
     viewed = json.loads(result.stdout)
     assert viewed["total"] == 2
     assert viewed["automatic_collection"] is False
