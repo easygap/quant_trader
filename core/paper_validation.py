@@ -19,18 +19,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from core.krx_session import krx_session_hours
+
 ROOT = Path(__file__).resolve().parents[1]
 KST = ZoneInfo("Asia/Seoul")
 SCHEMA_VERSION = 1
 DIRECT_CLOSE_METHOD = "observed_close_to_close_start_period_flows"
-OBSERVATION_RULE = "confirmed_close_plus_30m_cutoff_ledger_v2"
+OBSERVATION_RULE = "krx_session_close_plus_30m_cutoff_ledger_v3"
 # Deliberately excludes main/scheduler, dashboards, research and reporting code.
 # New execution dependencies must be added explicitly when the trading path changes.
 OPERATING_CODE_FILES = (
     "core/basket_rebalancer.py", "core/basket_risk.py", "core/basket_close.py", "core/basket_deploy.py",
     "core/portfolio_manager.py", "core/risk_manager.py", "core/risk_overlays.py",
     "core/order_executor.py", "core/order_guard.py", "core/order_state.py",
-    "core/position_lock.py", "core/trading_hours.py", "core/data_collector.py",
+    "core/position_lock.py", "core/trading_hours.py", "core/krx_session.py", "core/data_collector.py",
     "core/market_regime.py", "core/blackswan_detector.py", "core/earnings_filter.py", "core/dart_loader.py",
     "core/instrument_classes.py", "database/models.py", "database/repositories.py",
     "config/config_loader.py",
@@ -146,7 +148,7 @@ def _expected(now, holidays, market_close="15:30"):
     # Paper evidence uses an explicitly confirmed close, unlike the T-1 research
     # radar. Availability starts 30 minutes after the configured market close.
     local = now.astimezone(KST)
-    available = datetime.combine(local.date(), time.fromisoformat(market_close), KST) + timedelta(minutes=30)
+    available = krx_session_hours(local, regular_close=time.fromisoformat(market_close)).confirmed_at
     end = local.date() if local >= available else local.date() - timedelta(days=1)
     return _sessions((end - timedelta(days=31)).isoformat(), end.isoformat(), holidays)[-1]
 
@@ -291,8 +293,9 @@ def _read_database(path):
 def _source_close(row, all_rows, now, market_close="15:30", initial_capital=None):
     day = str(row["date"])[:10]
     measured, recorded = _dt(row["measured_at"]), _dt(row["recorded_at"])
-    if (measured.astimezone(KST).date().isoformat() != day or not measured <= recorded <= now
-            or measured.astimezone(KST).time() != time.fromisoformat(market_close)):
+    hours = krx_session_hours(measured, regular_close=time.fromisoformat(market_close))
+    if (hours.close_at.date().isoformat() != day or measured != hours.close_at
+            or not hours.confirmed_at <= recorded <= now):
         raise ValueError("close_timestamp_invalid")
     context = json.loads(row["detail"])
     method = context.get("return_method")
@@ -312,7 +315,7 @@ def _source_close(row, all_rows, now, market_close="15:30", initial_capital=None
         price = _number(position["price"], True)
         source = position.get("source")
         if (quantity != int(quantity) or position.get("quote_date") != day or not source or source == "unknown"
-                or position["symbol"] in symbols or not measured <= _dt(position["observed_at"]) <= recorded):
+                or position["symbol"] in symbols or not hours.confirmed_at <= _dt(position["observed_at"]) <= recorded):
             raise ValueError("close_quote_unverified")
         values += quantity * price
         sources.add(source)
@@ -485,7 +488,7 @@ def _summarize(cohort, observations, expected, holidays, issues):
     start = _dt(cohort["started_at"]).astimezone(KST)
     # Registration is an observation boundary, never a synthetic funded close.
     first_possible = start.date().isoformat()
-    if start.time() >= time.fromisoformat(cohort["market_close"]):
+    if start >= krx_session_hours(start, regular_close=time.fromisoformat(cohort["market_close"])).close_at:
         first_possible = (start.date() + timedelta(days=1)).isoformat()
     expected_dates = _sessions(first_possible, expected, holidays)
     missing = sorted(set(expected_dates) - set(dates))

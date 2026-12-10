@@ -101,6 +101,7 @@ def test_first_direct_close_requires_no_intraday_seed_and_preserves_operating_le
     close = get_portfolio_valuations("basket_rebalance:test", kind="close")[0]
     assert close["cash"] == 499 and close["total_value"] == 1049
     assert close["cumulative_return"] == 0 and close["context"]["first_close_in_series"]
+    assert close["daily_return"] is None and close["context"]["daily_return_available"] is False
     assert close["context"]["return_method"] == DIRECT_CLOSE_METHOD
     assert close["context"]["baseline_valuation_id"] is None
     with ledger.get_session() as session:
@@ -110,6 +111,61 @@ def test_first_direct_close_requires_no_intraday_seed_and_preserves_operating_le
         assert session.query(ledger.Position).one().quantity == 5
     again = collect_basket_closes(now=datetime(2026, 10, 13, 17), collector_factory=prices)
     assert again["rows_saved"] == 0 and again["baskets"][0]["status"] == "already_recorded"
+
+
+@pytest.mark.parametrize(("first_day", "next_day", "next_price", "expected_daily"), [
+    ("2026-11-19", "2026-11-23", 120, None),  # Missing Friday
+    ("2026-11-20", "2026-11-23", 120, (1099 / 1049 - 1) * 100),
+    ("2026-12-24", "2026-12-28", 110, 0.0),  # Christmas and the weekend
+])
+def test_daily_return_requires_adjacent_krx_closes(ledger, first_day, next_day, next_price, expected_daily):
+    from database.repositories import get_portfolio_valuations
+    key = "basket_rebalance:test"
+    for day, price in [(first_day, 110), (next_day, next_price)]:
+        result = collect_basket_closes(now=datetime.fromisoformat(day + "T17:00"), collector_factory=lambda: prices(price))
+        assert result["rows_saved"] == 1
+    close = get_portfolio_valuations(key, day=next_day, kind="close")[0]
+    assert close["total_value"] == 499 + 5 * next_price
+    assert close["cumulative_return"] == pytest.approx((close["total_value"] / 1049 - 1) * 100)
+    with ledger.get_session() as session:
+        stored = session.get(ledger.PortfolioValuation, close["id"])
+        assert stored.daily_return == close["daily_return"]
+        assert json.loads(stored.detail)["daily_return_available"] is (expected_daily is not None)
+    if expected_daily is None:
+        assert close["daily_return"] is None
+    else:
+        assert close["daily_return"] == pytest.approx(expected_daily)
+    assert close["context"]["daily_return_available"] is (expected_daily is not None)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_later_recovery_does_not_change_a_legacy_close_return(ledger, linked):
+    from database.repositories import append_portfolio_valuation, get_portfolio_valuations
+    key = "basket_rebalance:test"
+    for day in (19, 23):
+        assert collect_basket_closes(now=datetime(2026, 11, day, 17), collector_factory=prices)["rows_saved"] == 1
+    # Reproduce the original source format on this fixture's isolated database.
+    with ledger.get_session() as session:
+        row = session.query(ledger.PortfolioValuation).order_by(ledger.PortfolioValuation.id.desc()).first()
+        context = json.loads(row.detail)
+        context["daily_return_available"] = True
+        if linked:
+            context.pop("first_close_in_series")
+            context.update(return_method="linked_measurements_start_period_flows", baseline_measured_at="2026-11-23T10:00:00")
+        row.daily_return, row.detail = -3.0, json.dumps(context)
+        session.commit()
+        original = (row.daily_return, row.detail, row.fingerprint, row.recorded_at)
+        row_id = row.id
+
+    append_portfolio_valuation(account_key=key, mode="paper", day="2026-11-20", measured_at=datetime(2026, 11, 20, 15, 30),
+        total_value=1049, cash=499, cumulative_return=0, daily_return=0, mdd=0, context={"valuation_kind": "close"})
+    for day in (None, "2026-11-23"):
+        close = next(r for r in get_portfolio_valuations(key, kind="close", day=day) if r["id"] == row_id)
+        assert close["daily_return"] is None and close["context"]["daily_return_available"] is False
+        assert close["total_value"] == 1049 and close["cumulative_return"] == 0
+    with ledger.get_session() as session:
+        row = session.get(ledger.PortfolioValuation, row_id)
+        assert (row.daily_return, row.detail, row.fingerprint, row.recorded_at) == original
 
 
 def test_both_writers_share_real_os_lock_and_leave_no_duplicate(ledger):
@@ -168,6 +224,78 @@ def test_after_close_trade_and_deposit_are_excluded_from_close_cutoff(ledger):
     assert second["cumulative_return"] == pytest.approx((1167 / 1149 - 1) * 100)
 
 
+def test_csat_close_waits_and_includes_trades_through_the_delayed_close(ledger):
+    from config.config_loader import Config
+    from core import paper_validation as validation
+    collect_basket_closes(now=datetime(2026, 11, 18, 16, 30), collector_factory=prices)
+    key = "basket_rebalance:test"
+    with ledger.get_session() as session:
+        session.add(ledger.TradeHistory(account_key=key, mode="paper", symbol="005930", action="SELL",
+            quantity=1, price=120, total_amount=120, commission=1, tax=1, executed_at=datetime(2026, 11, 19, 16, 10)))
+        session.query(ledger.Position).one().quantity = 4
+        session.add_all([ledger.CashFlow(account_key=key, mode="paper", amount=amount, occurred_at=at)
+                         for amount, at in [(20, datetime(2026, 11, 19, 16, 5)), (100, datetime(2026, 11, 19, 16, 45))]])
+        session.commit()
+    waiting = collect_basket_closes(now=datetime(2026, 11, 19, 16, 59, 59),
+                                   collector_factory=lambda: pytest.fail("provisional quote requested"))
+    assert (waiting["status"], waiting["expected_session"], waiting["rows_saved"]) == ("awaiting_close", "2026-11-18", 0)
+    assert collect_basket_closes(now=datetime(2026, 11, 19, 17), collector_factory=prices)["rows_saved"] == 1
+    assert collect_basket_closes(now=datetime(2026, 11, 19, 18, 30), collector_factory=prices)["rows_saved"] == 0
+    db, _ = validation._read_database(Path(Config.get().database["sqlite_path"]).resolve())
+    previous, row = sorted(db["portfolio_valuations"], key=lambda r: r["id"])
+    assert (row["measured_at"][:16], row["cash"], row["total_value"]) == ("2026-11-19 16:30", 637, 1077)
+    # The isolated writer uses the test host clock. Audit against simulated recording times.
+    previous["recorded_at"] = "2026-11-18T16:30:02"
+    row["recorded_at"] = "2026-11-19T17:00:02"
+    by_id = {r["id"]: r for r in (previous, row)}
+    now = datetime(2026, 11, 19, 17, 1, tzinfo=validation.KST)
+    source = validation._source_close(row, by_id, now, initial_capital=1000)
+    assert source["close_flow_since"] == 20 and source["positions"][0]["quantity"] == 4
+    with pytest.raises(ValueError, match="close_timestamp_invalid"):
+        validation._source_close({**row, "measured_at": "2026-11-19T15:30:00"}, by_id, now, initial_capital=1000)
+    detail = json.loads(row["detail"])
+    detail["positions"][0]["observed_at"] = "2026-11-19T16:59:59"
+    with pytest.raises(ValueError, match="close_quote_unverified"):
+        validation._source_close({**row, "detail": json.dumps(detail)}, by_id, now, initial_capital=1000)
+
+
+def test_recovery_uses_the_missed_sessions_hours_and_actual_capture_time(ledger):
+    from config.config_loader import Config
+    from database.repositories import append_portfolio_valuation, get_portfolio_valuations
+    key = "basket_rebalance:test"
+    collect_basket_closes(now=datetime(2026, 11, 18, 17), collector_factory=prices)
+    append_portfolio_valuation(account_key=key, mode="paper", day="2026-11-19",
+        measured_at=datetime(2026, 11, 19, 16, 10), total_value=999, cash=499, cumulative_return=0,
+        daily_return=0, mdd=0, context={"valuation_kind": "intraday", "positions": [{"symbol": "005930", "quantity": 5}]})
+    basket = SimpleNamespace(config=Config.get(), account_key=key, data_collector=prices(),
+                             portfolio_mgr=SimpleNamespace(initial_capital=1000), _ledger_mode=lambda: "paper")
+    assert finalize_basket_closes(basket, datetime(2026, 11, 19, 16, 59)) == []
+    assert finalize_basket_closes(basket, datetime(2026, 11, 20, 8, 30)) == ["2026-11-19"]
+    recovered = get_portfolio_valuations(key, day="2026-11-19", kind="close")[0]
+    assert recovered["measured_at"] == "2026-11-19T16:30:00"
+    assert recovered["context"]["positions"][0]["observed_at"] == "2026-11-20T08:30:00"
+    assert recovered["daily_return"] == 0 and recovered["context"]["daily_return_available"] is True
+
+
+def test_recovered_close_after_a_gap_preserves_nav_and_capture_time(ledger):
+    from config.config_loader import Config
+    from database.repositories import append_portfolio_valuation, get_portfolio_valuations
+    key = "basket_rebalance:test"
+    assert collect_basket_closes(now=datetime(2026, 11, 19, 17), collector_factory=prices)["rows_saved"] == 1
+    append_portfolio_valuation(account_key=key, mode="paper", day="2026-11-23",
+        measured_at=datetime(2026, 11, 23, 10), total_value=999, cash=499, cumulative_return=0,
+        daily_return=0, mdd=0, context={"valuation_kind": "intraday", "positions": [{"symbol": "005930", "quantity": 5}]})
+    basket = SimpleNamespace(config=Config.get(), account_key=key, data_collector=prices(120),
+                             portfolio_mgr=SimpleNamespace(initial_capital=1000), _ledger_mode=lambda: "paper")
+    assert finalize_basket_closes(basket, datetime(2026, 11, 24, 8, 30)) == ["2026-11-23"]
+    close = get_portfolio_valuations(key, kind="close", day="2026-11-23")[0]
+    assert close["daily_return"] is None and close["context"]["daily_return_available"] is False
+    assert close["total_value"] == 1099 and close["cumulative_return"] == pytest.approx((1099 / 1049 - 1) * 100)
+    assert close["context"]["positions"][0]["observed_at"] == "2026-11-24T08:30:00"
+    with ledger.get_session() as session:
+        assert session.get(ledger.PortfolioValuation, close["id"]).daily_return is None
+
+
 def test_intraday_recovery_continues_direct_series_without_old_profit_jump(ledger):
     from config.config_loader import Config
     from database.repositories import append_portfolio_valuation, get_portfolio_valuations
@@ -181,6 +309,7 @@ def test_intraday_recovery_continues_direct_series_without_old_profit_jump(ledge
     close = get_portfolio_valuations(rb.account_key, kind="close")[-1]
     assert close["total_value"] == 1099
     assert close["cumulative_return"] == pytest.approx((1099 / 1049 - 1) * 100)
+    assert close["daily_return"] == pytest.approx(close["cumulative_return"])
     assert close["context"]["return_method"] == DIRECT_CLOSE_METHOD
     assert close["context"]["initial_capital"] == 1000
     assert len(close["context"]["trade_ids"]) == 1

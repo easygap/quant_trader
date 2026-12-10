@@ -121,7 +121,7 @@ def monthly_contribution_status(plan, flows, track_start, today):
     return result
 
 
-def valuation_context(market_snapshot, positions, measured_at, valuation_date, market_close):
+def valuation_context(market_snapshot, positions, measured_at, valuation_date, market_close, *, allow_snapshot_close=True):
     """A daily bar becomes a close only after the session and on its own date."""
     holdings = []
     for p in positions:
@@ -136,7 +136,8 @@ def valuation_context(market_snapshot, positions, measured_at, valuation_date, m
     if same_date and day == str(measured_at.date()):
         if measured_at.time() < market_close:
             kind = "intraday"
-        elif all(p["observed_at"] and datetime.fromisoformat(p["observed_at"]).time() >= market_close for p in holdings):
+        elif allow_snapshot_close and all(p["observed_at"] and datetime.fromisoformat(p["observed_at"]).time() >= market_close
+                                          for p in holdings):
             kind = "close"
     return {"valuation_kind": kind, "positions": holdings, "quote_dates": sorted(str(d) for d in dates),
             "measured_at": measured_at.isoformat(), "valuation_date": day}

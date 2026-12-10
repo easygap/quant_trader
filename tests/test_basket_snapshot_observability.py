@@ -83,20 +83,49 @@ def test_direct_basket_order_precheck_also_obeys_session(monkeypatch, action):
     assert not executor._pre_order_check(action=action)["allowed"]
 
 
-def test_premarket_snapshot_is_not_attributed_to_today(monkeypatch):
+@pytest.mark.parametrize("stamp,previous", [
+    (datetime(2026, 10, 13, 8, 49), date(2026, 10, 12)),
+    (datetime(2026, 11, 19, 9, 59), date(2026, 11, 18)),
+])
+def test_premarket_snapshot_is_not_attributed_to_today(monkeypatch, stamp, previous):
     from core.basket_rebalancer import BasketRebalancer
     from config.config_loader import Config
     class Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return cls(2026, 10, 13, 8, 49, tzinfo=tz)
+            return stamp.replace(tzinfo=tz)
     monkeypatch.setattr("core.basket_rebalancer.datetime", Clock)
     rb = object.__new__(BasketRebalancer)
     rb.config, rb.basket_name = Config.get(), "test"
     rb.portfolio_mgr = MagicMock()
-    assert rb._nav_attribution_date().date() == date(2026, 10, 12)
+    assert rb._nav_attribution_date().date() == previous
     assert rb.save_daily_nav_snapshot() is False
     rb.portfolio_mgr.save_daily_snapshot.assert_not_called()
+
+
+@pytest.mark.parametrize("minute,kind", [(10, "intraday"), (45, "unverified")])
+def test_csat_paper_snapshot_leaves_confirmed_close_to_the_collector(monkeypatch, minute, kind):
+    from config.config_loader import Config
+    from core.basket_rebalancer import BasketRebalancer
+    stamp = datetime(2026, 11, 19, 16, minute)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return stamp.replace(tzinfo=tz)
+
+    monkeypatch.setattr("core.basket_rebalancer.datetime", Clock)
+    monkeypatch.setattr("core.basket_rebalancer.get_all_positions",
+                        lambda **kwargs: [SimpleNamespace(symbol="005930", quantity=1)])
+    rb = object.__new__(BasketRebalancer)
+    rb.config = Config.get()
+    rb.basket_name, rb.account_key = "test", "basket_rebalance:test"
+    rb.portfolio_mgr = MagicMock()
+    rb.portfolio_mgr.save_daily_snapshot.return_value = True
+    rb.diagnose_deployment = lambda prices: {}
+    rb._market_snapshot = {"005930": {"price": 100, "quote_date": "2026-11-19", "observed_at": stamp.isoformat()}}
+    assert rb.save_daily_nav_snapshot()
+    assert rb.portfolio_mgr.save_daily_snapshot.call_args.kwargs["valuation_context"]["valuation_kind"] == kind
 
 
 def test_equity_drift_is_visible_even_when_total_deployment_is_close():

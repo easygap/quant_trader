@@ -40,14 +40,16 @@ def test_exact_previous_session_ignores_current_provisional_row():
     assert transport.calls[0][1]["params"] == {"pageSize": 60, "page": 1}
 
 
-@pytest.mark.parametrize("at,allowed", [("15:59:59", False), ("16:00:00", True)])
-def test_current_day_is_not_available_until_publication_buffer(at, allowed):
-    source, transport = collector([row("2026-10-13")], at=f"2026-10-13T{at}+09:00")
+@pytest.mark.parametrize("day,at,allowed", [("2026-10-13", "15:59:59", False), ("2026-10-13", "16:00:00", True),
+                                           ("2026-11-19", "16:59:59", False), ("2026-11-19", "17:00:00", True),
+                                           ("2026-11-20", "16:00:00", True)])
+def test_current_day_is_not_available_until_publication_buffer(day, at, allowed):
+    source, transport = collector([row(day)], at=f"{day}T{at}+09:00")
     if allowed:
-        assert not source.fetch_korean_stock("KS11", "2026-10-13", "2026-10-13").empty
+        assert not source.fetch_korean_stock("KS11", day, day).empty
     else:
         with pytest.raises(BenchmarkUnavailable, match="not_completed"):
-            source.fetch_korean_stock("KS11", "2026-10-13", "2026-10-13")
+            source.fetch_korean_stock("KS11", day, day)
         assert not transport.calls
 
 

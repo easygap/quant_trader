@@ -76,6 +76,21 @@ def test_weekend_keeps_friday_expected_close_and_monday_is_due_only_after_schedu
     assert daily._expected_session(kst("2026-10-19T16:30")) == "2026-10-19"
 
 
+@pytest.mark.parametrize("clock,phase,paper_day,due_day", [
+    ("16:30:00", "intraday", "2026-11-18", "2026-11-18"),
+    ("16:59:59", "intraday", "2026-11-18", "2026-11-18"),
+    ("17:00:00", "post_market", "2026-11-19", "2026-11-18"),
+    ("17:30:00", "post_market", "2026-11-19", "2026-11-19"),
+])
+def test_csat_close_collection_and_freshness_windows(clock, phase, paper_day, due_day):
+    from core import paper_validation, research_operations
+    now = datetime.fromisoformat(f"2026-11-19T{clock}+09:00")
+    period = research_operations._collection_period(now)
+    assert (period["phase"], period["expected_session"]) == (phase, "2026-11-18")
+    assert paper_validation._expected(now, paper_validation._calendar()) == paper_day
+    assert daily._expected_session(now) == due_day
+
+
 def early_completed_report():
     # Mirrors the October 22 run: a confirmed close at 16:27, before the 16:30 due time.
     return {

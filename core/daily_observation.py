@@ -17,6 +17,8 @@ import time
 import uuid
 from zoneinfo import ZoneInfo
 
+from core.krx_session import krx_session_hours
+
 ROOT = Path(__file__).resolve().parents[1]
 KST = ZoneInfo("Asia/Seoul")
 
@@ -38,7 +40,7 @@ def _expected_session(now):
     market_close = datetime.strptime(settings.get("trading", {}).get("market_close", "15:30"), "%H:%M").time()
     local = now.astimezone(KST).replace(tzinfo=None)
     # The scheduled close run starts one hour after the regular session ends.
-    due = datetime.combine(local.date(), market_close) + timedelta(hours=1)
+    due = krx_session_hours(local, regular_close=market_close).close_at + timedelta(hours=1)
     day = local.date() if local >= due else local.date() - timedelta(days=1)
     while not len(_sessions(day.isoformat(), day.isoformat(), calendar)):
         day -= timedelta(days=1)

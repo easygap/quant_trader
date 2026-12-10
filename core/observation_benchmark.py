@@ -5,7 +5,7 @@ price indices, not dividend-reinvested total returns. No database or order acces
 """
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import json
 import math
@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
+from core.krx_session import krx_session_hours
 from core.market_research import _calendar, _sessions
 
 KST = ZoneInfo("Asia/Seoul")
@@ -79,9 +80,8 @@ class BenchmarkCollector:
             if symbol not in SERIES:
                 raise BenchmarkUnavailable("unsupported_benchmark_symbol")
             started = self._now()
-            # A small publication buffer after the 15:30 regular-market close.
-            # Today's provisional row is ignored when querying an earlier day.
-            cutoff = started.date() if started.time() >= time(16) else started.date() - timedelta(days=1)
+            confirmed_at = krx_session_hours(started).confirmed_at
+            cutoff = started.date() if started >= confirmed_at else started.date() - timedelta(days=1)
             start = _date(start_date)
             end = _date(end_date)
             if start > end or end > cutoff:

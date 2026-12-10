@@ -38,6 +38,7 @@ from core.basket_risk import (
 )
 from core.portfolio_manager import PortfolioManager
 from core.data_collector import DataCollector
+from core.krx_session import krx_session_hours
 from database.repositories import get_all_positions
 
 
@@ -445,7 +446,8 @@ class BasketRebalancer:
             from core.basket_observability import valuation_context
             now = datetime.now(_KST).replace(tzinfo=None)
             th = TradingHours(self.config)
-            if th.is_trading_day(now) and now.time() < th.market_open:
+            hours = krx_session_hours(now, regular_open=th.market_open, regular_close=th.market_close)
+            if th.is_trading_day(now) and now < hours.open_at:
                 logger.info("바스켓 '{}' 장전 — 오늘 NAV 측정 보류", self.basket_name)
                 return False
             snapshot = getattr(self, "_market_snapshot", None) or self._fetch_market_snapshot()
@@ -462,7 +464,9 @@ class BasketRebalancer:
                 )
                 return False
             day = self._nav_attribution_date()
-            context = valuation_context(snapshot, positions, now, day, th.market_close)
+            # 모의 계좌의 확정 종가는 마감 시점의 원장을 대조하는 수집기가 기록한다.
+            context = valuation_context(snapshot, positions, now, day, hours.close_at.time(),
+                                        allow_snapshot_close=self._is_live())
             context["allocation"] = self.diagnose_deployment(prices).get("allocation")
             context["plan_diagnostics"] = getattr(self, "_plan_diagnostics", [])
             ok = self.portfolio_mgr.save_daily_snapshot(
@@ -489,7 +493,7 @@ class BasketRebalancer:
 
             th = TradingHours(self.config)
             d = now
-            if th.is_trading_day(d) and d.time() < th.market_open:
+            if th.is_trading_day(d) and d < krx_session_hours(d, regular_open=th.market_open).open_at:
                 d -= timedelta(days=1)
             for _ in range(15):  # 최장 연휴 커버
                 if th.is_trading_day(d):

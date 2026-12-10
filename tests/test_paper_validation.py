@@ -547,6 +547,16 @@ def test_registration_after_close_does_not_relabel_that_day_as_forward(setup):
     assert row["observations"] == 0 and not s["prices"].calls
 
 
+@pytest.mark.parametrize("registration,expected_dates", [("16:05", ["2026-11-19"]), ("16:30", [])])
+def test_csat_registration_boundary_uses_delayed_close(setup, registration, expected_dates):
+    setup["at"](f"2026-11-19T{registration}:00+09:00")
+    setup["collect"]()
+    setup["at"]("2026-11-19T17:01:00+09:00")
+    row = active(setup["collect"]())
+    assert row["coverage"]["missing_sessions"] == expected_dates
+    assert row["observations"] == 0 and row["profitability_pass"] is None
+
+
 def test_benchmark_provider_and_implementation_are_pinned_in_protocol(setup):
     s = setup
     s["protocol"]["baskets"]["test"]["benchmark"]["provider"] = "naver_public"
