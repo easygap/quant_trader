@@ -26,6 +26,8 @@ def build_weekly_summary(
     risk: dict[str, Any] | None = None,
     reconstructed_days: int = 0,
     regime_note: str | None = None,
+    stress_lines: list[str] | None = None,
+    market_lines: list[str] | None = None,
 ) -> dict[str, Any]:
     """주간 다이제스트를 만든다(순수 함수).
 
@@ -36,6 +38,8 @@ def build_weekly_summary(
     reconstructed_days: 이번 주 스냅샷 중 나중에 채운 날 수. 채운 기록은 빈칸을
       잇는 것이지 사이클이 돈 증거가 아니므로 '무사고'로 세지 않는다.
     regime_note: 국면 분해의 한계(지수 자료 지연, 기록 시각 차이 등) 한 줄.
+    stress_lines: 지금 보유 구성에 충격 시나리오를 적용한 결과(core.stress_scenarios).
+    market_lines: 시장 국면판 요약(core.market_regime_board). 참고용이며 주문과 무관하다.
 
     반환: {"title": str, "fields": [{"name","value","inline"}...], "text": str}
       - fields: notifier.send_embed용
@@ -87,6 +91,17 @@ def build_weekly_summary(
             "inline": False,
         })
 
+    # 2-a) 정책 기준 대비 — 같은 주식 비중으로 지수를 들고 있었다면과 비교하고, 차이를
+    #      비중·종목·실행으로 나눈다. KS11 대비 격차는 현금 비중 효과가 섞여 판단이 어렵다.
+    if m.get("policy_return_pct") is not None:
+        from core.policy_benchmark import format_attribution
+        weights = m.get("policy_weights") or {}
+        label = " + ".join(f"{sym} {w:.0%}" for sym, w in weights.items())
+        label += f" + 현금 {max(0.0, 1 - sum(weights.values())):.0%}"
+        lines = format_attribution(m, policy_label=label, market_label=m.get("market_symbol") or "지수")
+        if lines:
+            fields.append({"name": "🎯 정책 기준 대비", "value": "\n".join(lines), "inline": False})
+
     # 2-b) 국면 분해 — 방어적 포지션은 하락장에서 항상 좋아 보인다. 상승·하락을
     #      나눠 보고하지 않으면 '방어의 대가'(상승장 미스)가 통째로 숨는다.
     #      실측(2026-08): 전체 +7.81%p 초과성과가 반등 구간 -8.97%p 미스를 덮고 있었다.
@@ -112,6 +127,14 @@ def build_weekly_summary(
             "value": format_risk_line(risk),
             "inline": False,
         })
+
+    # 2-d) 충격 시나리오 — '그 일이 생기면 계좌가 어떤 상태가 되는가'를 미리 본다.
+    if stress_lines:
+        fields.append({"name": "🧯 충격 시나리오(지금 보유 기준)", "value": "\n".join(stress_lines), "inline": False})
+
+    # 2-e) 시장 국면판 — 추세·위기 단계·주도 업종. 판단 참고용.
+    if market_lines:
+        fields.append({"name": "🧭 시장 국면", "value": "\n".join(market_lines), "inline": False})
 
     # 3) 일정 대비 — 진행률·커버리지
     progress_days = eval_result.get("progress_days") if eval_result else None
