@@ -94,10 +94,8 @@ def build_weekly_summary(
     # 2-a) 정책 기준 대비 — 같은 주식 비중으로 지수를 들고 있었다면과 비교하고, 차이를
     #      비중·종목·실행으로 나눈다. KS11 대비 격차는 현금 비중 효과가 섞여 판단이 어렵다.
     if m.get("policy_return_pct") is not None:
-        from core.policy_benchmark import format_attribution
-        weights = m.get("policy_weights") or {}
-        label = " + ".join(f"{sym} {w:.0%}" for sym, w in weights.items())
-        label += f" + 현금 {max(0.0, 1 - sum(weights.values())):.0%}"
+        from core.policy_benchmark import format_attribution, policy_label
+        label = policy_label(m.get("policy_weights") or {})
         lines = format_attribution(m, policy_label=label, market_label=m.get("market_symbol") or "지수")
         if lines:
             fields.append({"name": "🎯 정책 기준 대비", "value": "\n".join(lines), "inline": False})

@@ -313,16 +313,25 @@ def repeated_rejection_notes(
     events: list[tuple[Any, Any, Any, Any]],
     today: Any,
     *,
+    fills: list[tuple[Any, Any, Any]] | None = None,
     min_days: int = 3,
     window_days: int = 14,
+    stale_days: int = 4,
     limit: int = 5,
 ) -> list[str]:
     """같은 종목의 매수가 같은 이유로 며칠째 거부되는지 찾는다.
 
     events: (created_at, strategy, symbol, message) 목록. message는 '매수 거부 {종목}: {사유}' 형식.
+    fills: (executed_at, account_key, symbol) 목록 — 실제로 체결된 매수.
     배치율 미달 경보는 '주식이 모자라다'만 알려 주고 왜 못 사는지는 보여 주지 않았다.
     2026-10-29부터 6주 동안 대형주 계좌 매수 41건이 '실적일 조회 불가'로 거부됐는데 아침
     점검에는 배치율 미달만 보였다. 사유를 묶어 '며칠째 같은 이유'로 보여 준다.
+
+    지금도 막혀 있는 것만 보여 준다. 마지막 거부 뒤에 그 종목이 체결됐거나, 거부가
+    stale_days(달력일) 넘게 끊겼으면 뺀다. 그러지 않으면 매수가 풀린 뒤에도 지난 기록 때문에
+    최대 2주 동안 같은 경보가 남는다. 12/04 이후 POSCO홀딩스처럼 리밸런싱이 다른 종목을
+    사기로 바꿔 거부가 끊긴 경우도 '며칠째 거부됨'이 아니다. 주말과 하루짜리 휴일은 넘기도록
+    기본값을 4일로 둔다.
     """
     def _day(value: Any):
         if hasattr(value, "date") and callable(getattr(value, "date")):
@@ -330,7 +339,7 @@ def repeated_rejection_notes(
         return value
 
     today_d = _day(today)
-    groups: dict[tuple[str, str, str], set] = {}
+    groups: dict[tuple[str, str, str], list] = {}
     for created_at, strategy, symbol, message in events or []:
         day = _day(created_at)
         if day is None or today_d is None or (today_d - day).days > window_days:
@@ -339,11 +348,34 @@ def repeated_rejection_notes(
         cause = text.split(": ", 1)[1] if ": " in text else text
         cause = cause.split(":", 1)[0].strip() or "사유 미상"
         key = (str(strategy or "-"), str(symbol or "-"), cause[:60])
-        groups.setdefault(key, set()).add(day)
-    repeated = sorted(
-        ((len(days), min(days), max(days), key) for key, days in groups.items() if len(days) >= min_days),
-        reverse=True,
-    )
+        groups.setdefault(key, []).append(created_at)
+
+    last_fill: dict[tuple[str, str], Any] = {}
+    for executed_at, account_key, symbol in fills or []:
+        if executed_at is None:
+            continue
+        fk = (str(account_key or "-"), str(symbol or "-"))
+        if fk not in last_fill or executed_at > last_fill[fk]:
+            last_fill[fk] = executed_at
+
+    def _still_blocked(key: tuple[str, str, str], stamps: list) -> bool:
+        last = max(stamps)
+        if today_d is not None and (today_d - _day(last)).days > stale_days:
+            return False
+        filled = last_fill.get((key[0], key[1]))
+        if filled is None:
+            return True
+        try:
+            return not filled > last
+        except TypeError:  # 날짜와 시각이 섞여 들어온 경우는 날짜로 비교한다.
+            return not _day(filled) >= _day(last)
+
+    repeated = []
+    for key, stamps in groups.items():
+        days = {_day(s) for s in stamps}
+        if len(days) >= min_days and _still_blocked(key, stamps):
+            repeated.append((len(days), min(days), max(days), key))
+    repeated.sort(reverse=True)
     notes = []
     for count, first, last, (strategy, symbol, cause) in repeated[:limit]:
         account = strategy.split(":", 1)[-1]

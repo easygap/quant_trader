@@ -2188,7 +2188,7 @@ def run_health_check() -> int:
         # 같은 종목이 같은 이유로 며칠째 매수 거부되는지 — 배치율 미달 경보만으로는 '왜 못
         # 사는지'가 안 보였다(10/29~12/10 실적일 조회 실패로 41건 거부).
         try:
-            from database.models import OperationEvent
+            from database.models import OperationEvent, TradeHistory
             from core.operator_health import repeated_rejection_notes
 
             since = datetime.now() - timedelta(days=15)
@@ -2201,9 +2201,15 @@ def run_health_check() -> int:
                             OperationEvent.created_at >= since)
                     .all()
                 )
+                # 거부 뒤에 실제로 산 종목은 풀린 것이라 경보에서 뺀다.
+                fills = (
+                    sess.query(TradeHistory.executed_at, TradeHistory.account_key, TradeHistory.symbol)
+                    .filter(TradeHistory.action == "BUY", TradeHistory.executed_at >= since)
+                    .all()
+                )
             finally:
                 sess.close()
-            data_notes.extend(repeated_rejection_notes(list(rows), date.today()))
+            data_notes.extend(repeated_rejection_notes(list(rows), date.today(), fills=list(fills)))
         except Exception as rej_exc:
             logger.warning("반복 매수 거부 점검 실패: {}", rej_exc)
         # 모델과 실제 DB 스키마가 어긋났는지 — 7/10 가짜 낙폭(옛 UNIQUE가 포지션을 삼킴)과

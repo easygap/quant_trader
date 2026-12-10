@@ -353,3 +353,50 @@ def test_old_rejections_outside_window_are_ignored():
         for d in (1, 2, 3, 6)
     ]
     assert repeated_rejection_notes(events, date(2026, 12, 10)) == []
+
+
+_HOLD = "basket_rebalance:kr_diversified_hold"
+_EARNINGS_MSG = "매수 거부 012330: 실적일 조회 불가: lookup failed: curl: (77)"
+
+
+def _rejections(symbol, days, month=12):
+    return [(datetime(2026, month, d, 10, 10), _HOLD, symbol, _EARNINGS_MSG.replace("012330", symbol)) for d in days]
+
+
+def test_rejection_note_clears_once_the_symbol_is_bought():
+    from core.operator_health import repeated_rejection_notes
+
+    events = _rejections("012330", (8, 9, 10))
+    # 12/10 10:10에 거부된 뒤, 다음 사이클(12/11 10:10)에 체결됐다.
+    fills = [(datetime(2026, 12, 11, 10, 10, 30), _HOLD, "012330")]
+    assert repeated_rejection_notes(events, date(2026, 12, 11), fills=fills) == []
+
+
+def test_rejection_note_stays_when_the_fill_came_before_the_rejections():
+    from core.operator_health import repeated_rejection_notes
+
+    events = _rejections("012330", (8, 9, 10))
+    earlier_fill = [(datetime(2026, 10, 23, 10, 10), _HOLD, "012330")]
+    other_account = [(datetime(2026, 12, 11, 10, 10), "basket_rebalance:kr_pocket", "012330")]
+
+    notes = repeated_rejection_notes(events, date(2026, 12, 10), fills=earlier_fill + other_account)
+
+    assert len(notes) == 1 and "012330 매수가 3일째" in notes[0]
+
+
+def test_rejection_note_drops_when_rejections_stopped():
+    from core.operator_health import repeated_rejection_notes
+
+    # 실제 사례: 005490은 11/26~12/04 거부 뒤 리밸런싱이 다른 종목을 사기로 바꿔 거부가 끊겼다.
+    events = _rejections("005490", (1, 2, 3, 4)) + _rejections("035720", (8, 9, 10))
+    notes = repeated_rejection_notes(events, date(2026, 12, 10))
+
+    assert len(notes) == 1 and "035720" in notes[0]
+
+
+def test_rejection_note_survives_a_weekend_gap():
+    from core.operator_health import repeated_rejection_notes
+
+    # 수·목·금 거부, 월요일 아침 점검(사이클 전) — 아직 풀린 것이 아니다.
+    events = _rejections("012330", (2, 3, 4))
+    assert len(repeated_rejection_notes(events, date(2026, 12, 7))) == 1

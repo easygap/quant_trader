@@ -271,3 +271,31 @@ def test_weekly_summary_without_new_inputs_has_no_new_fields():
     summary = build_weekly_summary(basket_name="b", eval_result={"verdict": "WAIT", "metrics": {}})
     names = {f["name"] for f in summary["fields"]}
     assert not names & {"🎯 정책 기준 대비", "🧯 충격 시나리오(지금 보유 기준)", "🧭 시장 국면"}
+
+
+def test_policy_label_keeps_half_percent_weights():
+    from core.policy_benchmark import policy_label
+
+    assert policy_label({"069500": 0.475, "357870": 0.475}) == "069500 47.5% + 357870 47.5% + 현금 5%"
+    assert policy_label({"069500": 0.6}) == "069500 60% + 현금 40%"
+    assert policy_label({"069500": 1.0}) == "069500 100% + 현금 0%"
+
+
+def test_format_attribution_never_prints_minus_zero():
+    metrics = {"attribution_nav_pct": -3.44, "policy_return_pct": -6.29, "market_return_pct": -13.76,
+               "allocation_effect_pct": 7.47, "selection_effect_pct": -0.0004, "execution_effect_pct": 2.85,
+               "active_risk": {"observations": 37, "active_return_annual_pct": -0.04, "tracking_error_pct": 16.4,
+                               "information_ratio": -0.001, "t_stat": 0.0, "years_for_t2": None}}
+    text = "\n".join(format_attribution(metrics, policy_label="x"))
+
+    assert "종목 +0.00%p" in text
+    assert "연환산 +0.0%p" in text and "정보비율 +0.00" in text
+    assert "-0.0" not in text
+
+
+def test_weekly_and_evaluation_use_the_same_policy_label():
+    m = {"policy_return_pct": -6.29, "attribution_nav_pct": -3.44, "market_return_pct": -13.76,
+         "policy_weights": {"069500": 0.475, "357870": 0.475}, "market_symbol": "069500"}
+    summary = build_weekly_summary(basket_name="kr_pocket", eval_result={"verdict": "WAIT", "metrics": m})
+    field = next(f for f in summary["fields"] if f["name"] == "🎯 정책 기준 대비")
+    assert "정책 기준(069500 47.5% + 357870 47.5% + 현금 5%)" in field["value"]

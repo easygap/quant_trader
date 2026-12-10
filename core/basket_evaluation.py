@@ -167,9 +167,8 @@ def format_evaluation_report(result: dict[str, Any], basket_name: str = "") -> s
             if comp is not None:
                 lines.append(f"    - 구성 격차 {comp:+.2f}%p (설계 수용: 균등가중 vs 시총지수)")
         if m.get("policy_return_pct") is not None:
-            from core.policy_benchmark import format_attribution
-            label = " + ".join(f"{sym} {w:.0%}" for sym, w in (m.get("policy_weights") or {}).items())
-            label += f" + 현금 {max(0.0, 1 - sum((m.get('policy_weights') or {}).values())):.0%}"
+            from core.policy_benchmark import format_attribution, policy_label
+            label = policy_label(m.get("policy_weights") or {})
             lines.append("  정책 기준 대비:")
             for text in format_attribution(m, policy_label=label, market_label=m.get("market_symbol") or "지수"):
                 lines.append(f"    {text}")
