@@ -254,7 +254,9 @@ def test_cli_reads_persisted_report_without_changing_ledger(executor, tmp_path):
     before = hashlib.sha256(target.read_bytes()).hexdigest()
     completed = subprocess.run([sys.executable, "tools/execution_cost_report.py", "--db", str(target),
                                 "--account-key", executor.account_key], capture_output=True, text=True,
-                               encoding="utf-8", check=True)
+                               encoding="utf-8", check=True,
+                               # Windows 한국어 환경의 자식 프로세스는 로그를 cp949로 쓴다.
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
     report = json.loads(completed.stdout)
     assert report["coverage"]["filled_orders"] == 1
     assert report["orders"][0]["currency"] == "KRW"

@@ -16,6 +16,11 @@ try:
 except ImportError:
     HAS_YF = False
 
+if HAS_YF:
+    from core.tls_paths import ensure_curl_ca_bundle
+
+    ensure_curl_ca_bundle()
+
 try:
     from pykrx import stock as pykrx_stock
     HAS_PYKRX = True

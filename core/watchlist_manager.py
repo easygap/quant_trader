@@ -492,6 +492,9 @@ class WatchlistManager:
             import yfinance as yf
         except ImportError:
             return self._normalize_symbols(symbols[:top_n])
+        from core.tls_paths import ensure_curl_ca_bundle
+
+        ensure_curl_ca_bundle()
 
         caps: list[tuple[str, int]] = []
         for s in symbols[:max_lookups]:

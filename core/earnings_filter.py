@@ -21,6 +21,11 @@ try:
 except ImportError:
     HAS_YF = False
 
+if HAS_YF:
+    from core.tls_paths import ensure_curl_ca_bundle
+
+    ensure_curl_ca_bundle()
+
 
 @dataclass(frozen=True)
 class EarningsLookupResult:
@@ -116,7 +121,11 @@ def _lookup_next_earnings_date_dart(
         corp = loader.get_corp_code(symbol)
         if not corp:
             logger.debug("DART 고유번호 없음: {}", symbol)
-            return EarningsLookupResult(source="dart", reason="corp code missing")
+            detail = getattr(loader, "last_error", "")
+            return EarningsLookupResult(
+                source="dart",
+                reason=f"corp code missing ({detail})" if detail else "corp code missing",
+            )
         dt = loader.get_next_earnings_date(corp)
         if dt is None:
             return EarningsLookupResult(source="dart", reason="earnings date missing")

@@ -34,6 +34,7 @@ from core.basket_risk import (
     RISK_EXIT_TAG,
     basket_risk_levels,
     evaluate_basket_stops,
+    skips_earnings_filter,
     symbols_in_reentry_cooldown,
 )
 from core.portfolio_manager import PortfolioManager
@@ -1467,6 +1468,8 @@ class BasketRebalancer:
                         mark_prices=mark_prices or None,
                         # 계좌 낙폭 가드는 이 바스켓이 자기 낙폭 규칙을 켜 둔 경우에만 넘긴다.
                         basket_drawdown_rule=self._has_drawdown_rule(),
+                        # 실적일 매수 금지는 이 바스켓이 빼겠다고 정한 경우에만 뺀다.
+                        earnings_filter_exempt=skips_earnings_filter(self.basket),
                         decision_context={"price": order.decision_price, "at": order.decision_at, "source": "basket_plan"},
                     )
                 else:

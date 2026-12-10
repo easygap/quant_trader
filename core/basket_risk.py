@@ -175,6 +175,28 @@ def delegates_account_drawdown_guard(basket_cfg: dict[str, Any]) -> bool:
     return raw == "delegate"
 
 
+_EARNINGS_FILTER_MODES = ("apply", "skip")
+
+
+def skips_earnings_filter(basket_cfg: dict[str, Any]) -> bool:
+    """이 바스켓의 비중 맞춤 매수에 실적 발표일 전후 매수 금지를 적용하지 않는가.
+
+    실적일 필터는 며칠 들고 있다 파는 매매에서 발표 직후의 가격 급변을 피하려는 장치다.
+    몇 년 들고 갈 종목을 정해 둔 비중까지 채우는 매수에서는 발표일을 피해도 기대수익이
+    달라지지 않는다. 지수를 따라가는 운용사도 실적 일정과 상관없이 비중을 맞춘다. 반대로
+    조회가 실패하면 막는 구조라, 2026-10-29부터 6주 동안 대형주 계좌 매수 41건이 '실적일
+    조회 불가'로 거부되고, 10-15 손절로 44%까지 내려간 주식 비중이 47%에 멈춰 있었다.
+
+    risk.earnings_filter: skip이면 바스켓 주문에서만 이 검사를 뺀다. 나머지 매수 전
+    검사(노출 상한·유동성·현금·거래 중지)는 그대로다. 모르는 값은 apply로 처리한다.
+    """
+    raw = str(((basket_cfg or {}).get("risk") or {}).get("earnings_filter") or "apply").strip().lower()
+    if raw not in _EARNINGS_FILTER_MODES:
+        logger.warning("earnings_filter={!r}를 알 수 없어 apply로 처리", raw)
+        return False
+    return raw == "skip"
+
+
 def _as_date(value) -> date | None:
     if isinstance(value, datetime):
         return value.date()

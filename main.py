@@ -2012,7 +2012,7 @@ def run_health_check() -> int:
     # 바스켓 paper 운영(트랙레코드) 상태 — 일일 사이클이 조용히 멈추면 여기서 드러난다.
     basket_operation = None
     try:
-        from datetime import date
+        from datetime import date, datetime, timedelta
         from core.basket_rebalancer import BasketRebalancer
         from database.models import get_session, PortfolioSnapshot
         from database.repositories import get_all_positions
@@ -2185,6 +2185,27 @@ def run_health_check() -> int:
                     )
         except Exception as ov_exc:
             logger.warning("위험 관리 입력 점검 실패: {}", ov_exc)
+        # 같은 종목이 같은 이유로 며칠째 매수 거부되는지 — 배치율 미달 경보만으로는 '왜 못
+        # 사는지'가 안 보였다(10/29~12/10 실적일 조회 실패로 41건 거부).
+        try:
+            from database.models import OperationEvent
+            from core.operator_health import repeated_rejection_notes
+
+            since = datetime.now() - timedelta(days=15)
+            sess = get_session()
+            try:
+                rows = (
+                    sess.query(OperationEvent.created_at, OperationEvent.strategy,
+                               OperationEvent.symbol, OperationEvent.message)
+                    .filter(OperationEvent.event_type == "ORDER_REJECTED",
+                            OperationEvent.created_at >= since)
+                    .all()
+                )
+            finally:
+                sess.close()
+            data_notes.extend(repeated_rejection_notes(list(rows), date.today()))
+        except Exception as rej_exc:
+            logger.warning("반복 매수 거부 점검 실패: {}", rej_exc)
         # 모델과 실제 DB 스키마가 어긋났는지 — 7/10 가짜 낙폭(옛 UNIQUE가 포지션을 삼킴)과
         # 같은 부류는 오류 없이 숫자만 틀리게 만든다.
         try:

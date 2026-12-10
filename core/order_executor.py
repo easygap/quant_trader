@@ -2024,6 +2024,7 @@ class OrderExecutor:
         exposure_limits: dict = None,
         mark_prices: dict = None,
         basket_drawdown_rule: bool = False,
+        earnings_filter_exempt: bool = False,
     ) -> dict:
         """Execute a fixed-quantity buy (paper or live).
 
@@ -2047,6 +2048,9 @@ class OrderExecutor:
             켜 두었는지. 켜 둔 바스켓의 목표 비중 주문만 계좌 MDD·일일 손실 가드를 그
             규칙에 맡긴다. 규칙이 없는 바스켓까지 넘기면 계좌 가드가 계산만 되고 아무도
             적용하지 않는다(live에서는 원래 작동하던 안전판이 사라진다).
+        earnings_filter_exempt: 목표 비중표로 집행하는 바스켓이 실적일 매수 금지를 쓰지
+            않겠다고 정한 경우(core.basket_risk.skips_earnings_filter). weight_policy_managed
+            주문에서만 효력이 있다.
         """
         with PositionLock():
             result = self._execute_buy_quantity_impl(
@@ -2066,6 +2070,7 @@ class OrderExecutor:
                 exposure_limits=exposure_limits,
                 mark_prices=mark_prices,
                 basket_drawdown_rule=basket_drawdown_rule,
+                earnings_filter_exempt=earnings_filter_exempt,
             )
         if not result.get("success"):
             self._report_buy_rejection(symbol, strategy, result)
@@ -2110,6 +2115,7 @@ class OrderExecutor:
         exposure_limits: dict = None,
         mark_prices: dict = None,
         basket_drawdown_rule: bool = False,
+        earnings_filter_exempt: bool = False,
     ) -> dict:
         # live 고정수량 BUY도 일반 BUY와 동일하게 canonical live gate 통과 executor에서만 허용.
         # (기존 paper-only 차단을 제거하면서 이 게이트가 그 안전 역할을 승계한다.)
@@ -2327,6 +2333,9 @@ class OrderExecutor:
             symbol, self.config.risk_params
         ):
             logger.debug("종목 {} 실적 필터 면제 — 개별 기업이 아님(ETF/펀드)", symbol)
+            skip_earnings_days = 0
+        if skip_earnings_days > 0 and weight_policy_managed and earnings_filter_exempt:
+            logger.debug("종목 {} 실적 필터 제외 — 바스켓이 정한 비중 맞춤 매수", symbol)
             skip_earnings_days = 0
         if skip_earnings_days > 0:
             try:
