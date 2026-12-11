@@ -314,6 +314,7 @@ def repeated_rejection_notes(
     today: Any,
     *,
     fills: list[tuple[Any, Any, Any]] | None = None,
+    cycles: list[tuple[Any, Any, Any, Any]] | None = None,
     min_days: int = 3,
     window_days: int = 14,
     stale_days: int = 4,
@@ -323,15 +324,18 @@ def repeated_rejection_notes(
 
     events: (created_at, strategy, symbol, message) 목록. message는 '매수 거부 {종목}: {사유}' 형식.
     fills: (executed_at, account_key, symbol) 목록 — 실제로 체결된 매수.
+    cycles: (created_at, event_type, strategy, message) 목록 — CYCLE_START·CYCLE_ERROR·CYCLE_END.
     배치율 미달 경보는 '주식이 모자라다'만 알려 주고 왜 못 사는지는 보여 주지 않았다.
     2026-10-29부터 6주 동안 대형주 계좌 매수 41건이 '실적일 조회 불가'로 거부됐는데 아침
     점검에는 배치율 미달만 보였다. 사유를 묶어 '며칠째 같은 이유'로 보여 준다.
 
-    지금도 막혀 있는 것만 보여 준다. 마지막 거부 뒤에 그 종목이 체결됐거나, 거부가
-    stale_days(달력일) 넘게 끊겼으면 뺀다. 그러지 않으면 매수가 풀린 뒤에도 지난 기록 때문에
-    최대 2주 동안 같은 경보가 남는다. 12/04 이후 POSCO홀딩스처럼 리밸런싱이 다른 종목을
-    사기로 바꿔 거부가 끊긴 경우도 '며칠째 거부됨'이 아니다. 주말과 하루짜리 휴일은 넘기도록
-    기본값을 4일로 둔다.
+    지금도 막혀 있는 것만 보여 준다. 다음 중 하나면 뺀다.
+    - 마지막 거부 뒤에 그 종목이 체결됐다.
+    - 마지막 거부 뒤에 시작한 사이클이 그 계좌에서 오류 없이 끝났는데 다시 거부되지 않았다.
+      12/11 카카오는 거부 원인이 풀렸지만 이미 목표 비중이라 사지 않았다. 체결이 없다고
+      경보를 남기면 원인이 풀렸는데도 '3일째 거부됨'이 며칠 더 뜬다.
+    - 거부가 stale_days(달력일) 넘게 끊겼다. 사이클 기록이 없을 때를 대비한 마지막 장치다.
+      주말과 하루짜리 휴일은 넘기도록 기본값을 4일로 둔다.
     """
     def _day(value: Any):
         if hasattr(value, "date") and callable(getattr(value, "date")):
@@ -358,9 +362,46 @@ def repeated_rejection_notes(
         if fk not in last_fill or executed_at > last_fill[fk]:
             last_fill[fk] = executed_at
 
+    # 끝까지 돈 사이클: (시작 시각, 시작 메시지, 그 사이클에서 오류가 난 strategy 모음).
+    # CYCLE_END는 바스켓 하나가 실패해도 남으므로 그 바스켓의 CYCLE_ERROR를 같이 본다.
+    finished: list[tuple[Any, str, set]] = []
+    current: list | None = None
+    timed = [c for c in (cycles or []) if c and c[0] is not None]
+    try:
+        timed.sort(key=lambda c: c[0])
+    except TypeError:
+        timed = []
+    for created_at, event_type, strategy, message in timed:
+        if event_type == "CYCLE_START":
+            current = [created_at, str(message or ""), set()]
+        elif current is None:
+            continue
+        elif event_type == "CYCLE_ERROR":
+            current[2].add(str(strategy or "*"))
+        elif event_type == "CYCLE_END":
+            finished.append((current[0], current[1], current[2]))
+            current = None
+
+    def _clean_cycle_after(strategy: str, last: Any) -> bool:
+        account = strategy.split(":", 1)[-1]
+        for started, message, errors in finished:
+            try:
+                if not started > last:
+                    continue
+            except TypeError:
+                continue
+            if "[" in message and account not in message:
+                continue  # 이 바스켓을 돌리지 않은 사이클
+            if strategy in errors or "*" in errors:
+                continue
+            return True
+        return False
+
     def _still_blocked(key: tuple[str, str, str], stamps: list) -> bool:
         last = max(stamps)
         if today_d is not None and (today_d - _day(last)).days > stale_days:
+            return False
+        if _clean_cycle_after(key[0], last):
             return False
         filled = last_fill.get((key[0], key[1]))
         if filled is None:
