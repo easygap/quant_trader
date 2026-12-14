@@ -2207,9 +2207,19 @@ def run_health_check() -> int:
                     .filter(TradeHistory.action == "BUY", TradeHistory.executed_at >= since)
                     .all()
                 )
+                # 거부 뒤 오류 없이 끝난 사이클에서 다시 거부되지 않았으면 원인이 풀린 것이다.
+                cycles = (
+                    sess.query(OperationEvent.created_at, OperationEvent.event_type,
+                               OperationEvent.strategy, OperationEvent.message)
+                    .filter(OperationEvent.event_type.in_(("CYCLE_START", "CYCLE_ERROR", "CYCLE_END")),
+                            OperationEvent.created_at >= since)
+                    .all()
+                )
             finally:
                 sess.close()
-            data_notes.extend(repeated_rejection_notes(list(rows), date.today(), fills=list(fills)))
+            data_notes.extend(repeated_rejection_notes(
+                list(rows), date.today(), fills=list(fills), cycles=list(cycles),
+            ))
         except Exception as rej_exc:
             logger.warning("반복 매수 거부 점검 실패: {}", rej_exc)
         # 모델과 실제 DB 스키마가 어긋났는지 — 7/10 가짜 낙폭(옛 UNIQUE가 포지션을 삼킴)과

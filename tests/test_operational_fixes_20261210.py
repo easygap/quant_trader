@@ -400,3 +400,52 @@ def test_rejection_note_survives_a_weekend_gap():
     # 수·목·금 거부, 월요일 아침 점검(사이클 전) — 아직 풀린 것이 아니다.
     events = _rejections("012330", (2, 3, 4))
     assert len(repeated_rejection_notes(events, date(2026, 12, 7))) == 1
+
+
+def _cycle(day, start=(10, 10, 26), end=(10, 11, 3), baskets="['kr_diversified_hold', 'kr_pocket']", error_for=None):
+    rows = [(datetime(2026, 12, day, *start), "CYCLE_START", None, f"리밸런싱 사이클 시작: {baskets}")]
+    if error_for:
+        rows.append((datetime(2026, 12, day, start[0], start[1] + 1), "CYCLE_ERROR", error_for, "바스켓 리밸런싱 실패"))
+    if end:
+        rows.append((datetime(2026, 12, day, *end), "CYCLE_END", None, "리밸런싱 사이클 종료: 스냅샷 2/2 저장"))
+    return rows
+
+
+def _kakao_rejections():
+    # 실제 기록: 12/08~12/10 10:10:3x에 거부, 같은 날 사이클은 10:10:0x에 시작했다.
+    return [(datetime(2026, 12, d, 10, 10, 33), _HOLD, "035720", "매수 거부 035720: 실적일 조회 불가: lookup failed")
+            for d in (8, 9, 10)]
+
+
+def test_rejection_note_clears_after_a_clean_cycle_without_rejection():
+    from core.operator_health import repeated_rejection_notes
+
+    # 12/11 사이클은 카카오를 다시 거부하지 않았다(이미 목표 비중이라 사지 않음).
+    cycles = _cycle(10, start=(10, 10, 5), end=(10, 10, 42)) + _cycle(11)
+    assert repeated_rejection_notes(_kakao_rejections(), date(2026, 12, 11), cycles=cycles) == []
+
+
+def test_rejection_note_stays_when_only_the_rejecting_cycle_finished():
+    from core.operator_health import repeated_rejection_notes
+
+    # 거부가 난 그 사이클의 종료 기록만으로는 풀렸다고 보지 않는다.
+    cycles = _cycle(10, start=(10, 10, 5), end=(10, 10, 42))
+    assert len(repeated_rejection_notes(_kakao_rejections(), date(2026, 12, 10), cycles=cycles)) == 1
+
+
+def test_rejection_note_stays_when_the_later_cycle_failed_for_that_account():
+    from core.operator_health import repeated_rejection_notes
+
+    failed = _cycle(11, error_for=_HOLD)          # 이 계좌에서 오류 — 매수를 시도하지 못했을 수 있다
+    unfinished = _cycle(11, end=None)             # 끝나지 않은 사이클
+    other_basket = _cycle(11, baskets="['kr_pocket']")  # 이 계좌를 돌리지 않은 사이클
+    for cycles in (failed, unfinished, other_basket):
+        notes = repeated_rejection_notes(_kakao_rejections(), date(2026, 12, 11), cycles=cycles)
+        assert len(notes) == 1 and "035720" in notes[0], cycles
+
+
+def test_rejection_note_clears_when_another_account_failed_in_the_later_cycle():
+    from core.operator_health import repeated_rejection_notes
+
+    cycles = _cycle(11, error_for="basket_rebalance:kr_pocket")
+    assert repeated_rejection_notes(_kakao_rejections(), date(2026, 12, 11), cycles=cycles) == []
