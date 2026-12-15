@@ -525,3 +525,46 @@ def test_capped_buy_does_not_trigger_a_trim_sale(monkeypatch):
     # -15.9%에 팔았고, 정작 삼성전자 매수는 거부됐다. 상한까지만 사면 팔 이유가 없다.
     assert not [o for o in orders if o.action == "SELL"]
     assert [(o.symbol, o.quantity) for o in orders if o.action == "BUY"] == [("005930", 2)]
+
+
+# ---------------------------------------------------------------- 주문: 최근 승률 기준
+
+def _losing_history_executor(monkeypatch):
+    executor = _executor(monkeypatch)
+    executor.risk_manager.risk_params["performance_degradation"] = {
+        "enabled": True, "recent_trades": 20, "min_win_rate": 0.35,
+    }
+    monkeypatch.setattr("core.earnings_filter.is_near_earnings", lambda *a, **k: (False, ""))
+    # 12/15 대형주 계좌: 매도 10건 중 이익 2건(승률 20%).
+    sells = [SimpleNamespace(pnl=19_000)] * 2 + [SimpleNamespace(pnl=-50_000)] * 8
+    return executor, sells
+
+
+def test_policy_buy_is_not_blocked_by_recent_win_rate(monkeypatch):
+    executor, sells = _losing_history_executor(monkeypatch)
+    monkeypatch.setattr(
+        "database.repositories.get_recent_sell_trades",
+        lambda *a, **k: pytest.fail("목표 비중표 주문은 최근 승률을 조회하지 않는다"),
+    )
+
+    result = executor.execute_buy_quantity(
+        symbol="005930", price=100_000, quantity=1, capital=1_000_000,
+        available_cash=1_000_000, strategy="safety_test",
+        weight_policy_managed=True, earnings_filter_exempt=True,
+    )
+
+    assert not result.get("performance_degradation_blocked")
+
+
+def test_signal_buy_is_still_blocked_by_recent_win_rate(monkeypatch):
+    executor, sells = _losing_history_executor(monkeypatch)
+    monkeypatch.setattr("database.repositories.get_recent_sell_trades", lambda *a, **k: sells)
+
+    result = executor.execute_buy_quantity(
+        symbol="005930", price=100_000, quantity=1, capital=1_000_000,
+        available_cash=1_000_000, strategy="safety_test",
+    )
+
+    assert result["success"] is False
+    assert result.get("performance_degradation_blocked") is True
+    assert "승률 20.0%" in result["reason"]

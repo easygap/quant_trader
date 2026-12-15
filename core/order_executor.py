@@ -2359,31 +2359,43 @@ class OrderExecutor:
                     "earnings_filter_blocked": True,
                 }
 
-        from database.repositories import get_recent_sell_trades
-
-        try:
-            recent_sells = get_recent_sell_trades(
-                limit=(
-                    self.risk_manager.risk_params.get(
-                        "performance_degradation", {}
-                    ).get("recent_trades", 20)
-                ),
-                mode=self.mode,
-                account_key=self.account_key if self.account_key else None,
+        # 최근 매도 승률 하한은 신호 전략이 시장과 어긋나기 시작했는지 보는 장치다.
+        # 사전 승인된 목표 비중표로 채우는 매수에는 적용하지 않는다(쌍별 상관 거부권과 같은
+        # 이유). 바스켓의 매도는 손절·비중 조정이라 하락장에서는 대부분 손실이고, 그 승률로
+        # '정해 둔 비중까지 채우는 매수'를 막으면 이익 매도가 나올 때까지 풀리지 않는다.
+        # 2026-12-15 대형주 계좌: 이 기준은 매도가 10건 쌓여야 판단하는데, LG화학 비중 조정
+        # 매도가 10번째가 되면서 승률 20%(10건 중 2건)로 켜져 삼성전자 매수가 거부됐다.
+        # 손실 관리는 바스켓의 손절·낙폭 한도와 투자 비중 상한이 맡는다.
+        if weight_policy_managed:
+            logger.debug(
+                "종목 {} 최근 승률 기준 미적용 — 사전 승인된 목표 비중표로 집행", symbol,
             )
-            perf_check = self.risk_manager.check_recent_performance(recent_sells)
-        except Exception as exc:
-            return {
-                "success": False,
-                "reason": f"최근 전략 성과 확인 실패: {exc}",
-                "performance_check_failed": True,
-            }
-        if not perf_check.get("allowed", True):
-            return {
-                "success": False,
-                "reason": perf_check.get("reason", "성과 열화로 매수 중단"),
-                "performance_degradation_blocked": True,
-            }
+        else:
+            from database.repositories import get_recent_sell_trades
+
+            try:
+                recent_sells = get_recent_sell_trades(
+                    limit=(
+                        self.risk_manager.risk_params.get(
+                            "performance_degradation", {}
+                        ).get("recent_trades", 20)
+                    ),
+                    mode=self.mode,
+                    account_key=self.account_key if self.account_key else None,
+                )
+                perf_check = self.risk_manager.check_recent_performance(recent_sells)
+            except Exception as exc:
+                return {
+                    "success": False,
+                    "reason": f"최근 전략 성과 확인 실패: {exc}",
+                    "performance_check_failed": True,
+                }
+            if not perf_check.get("allowed", True):
+                return {
+                    "success": False,
+                    "reason": perf_check.get("reason", "성과 열화로 매수 중단"),
+                    "performance_degradation_blocked": True,
+                }
 
         regime_sl_mult = 1.0
         regime_tp_mult = 1.0
