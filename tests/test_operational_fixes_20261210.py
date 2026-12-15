@@ -449,3 +449,79 @@ def test_rejection_note_clears_when_another_account_failed_in_the_later_cycle():
 
     cycles = _cycle(11, error_for="basket_rebalance:kr_pocket")
     assert repeated_rejection_notes(_kakao_rejections(), date(2026, 12, 11), cycles=cycles) == []
+
+
+# ---------------------------------------------------------------- 계획: 주문 단계 투자 비중 상한
+
+def _dec11_book(*, hyundai_bought=False):
+    """2026-12-11 사이클 뒤 장부(12/14 사이클 직전). 삼성전자·현대차는 0주, 나머지는 범위 안."""
+    names = ["005930", "035420", "005380", "051910", "005490", "055550", "035720", "012330", "105560"]
+    holdings = {s: 1 / 9 for s in names}
+    prices = {"005930": 178_500, "035420": 159_100, "005380": 272_000, "051910": 254_000,
+              "005490": 280_250, "055550": 86_200, "035720": 30_800, "012330": 381_750,
+              "105560": 145_200}
+    positions = [
+        _pos("035420", 159_100, 4),   # 636,400
+        _pos("051910", 254_000, 3),   # 762,000 — 목표보다 무겁지만 범위 안
+        _pos("005490", 280_250, 2),   # 560,500
+        _pos("055550", 86_200, 9),    # 775,800 — 목표보다 무겁지만 범위 안
+        _pos("035720", 30_800, 18),   # 554,400
+        _pos("012330", 381_750, 1),   # 381,750
+        _pos("105560", 145_200, 4),   # 580,800
+    ]
+    cash = 4_099_847
+    if hyundai_bought:
+        positions.append(_pos("005380", 272_000, 2))
+        cash -= 544_000
+    total = sum(p.avg_price * p.quantity for p in positions) + cash
+    return holdings, prices, positions, total
+
+
+def test_plan_buys_only_up_to_the_order_time_investment_cap(monkeypatch):
+    holdings, prices, positions, total = _dec11_book()
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions, total_value=total)
+
+    orders = rb.plan_rebalance(prices)
+
+    buys = {o.symbol: o for o in orders if o.action == "BUY"}
+    # 12/14 실제 계획은 삼성전자 3주 + 현대차 2주(합계 63.9%)였고 삼성전자가 주문 단계에서 거부됐다.
+    assert buys["005380"].quantity == 2
+    assert buys["005930"].quantity == 2 and "투자 비중 상한까지만" in buys["005930"].reason
+    invested_after = sum(p.avg_price * p.quantity for p in positions) + sum(
+        o.quantity * o.price * 1.005 for o in buys.values())
+    assert invested_after / total <= 0.63
+    assert not [o for o in orders if o.action == "SELL"]
+
+
+def test_plan_skips_a_buy_the_cap_would_shrink_below_min_trade(monkeypatch):
+    holdings, prices, positions, total = _dec11_book(hyundai_bought=True)
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions, total_value=total,
+                     min_trade=500_000)
+
+    orders = rb.plan_rebalance(prices)
+
+    assert "005930" not in {o.symbol for o in orders if o.action == "BUY"}
+    codes = {d["symbol"]: d["code"] for d in rb._plan_diagnostics}
+    assert codes.get("005930") == "INVESTMENT_CAP"
+
+
+def test_plan_cap_leaves_buys_with_room_untouched(monkeypatch):
+    holdings, prices, positions, total = _dec11_book()
+    # 현금을 늘려 주식 비중을 낮추면 두 종목 모두 목표까지 산다.
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions, total_value=total + 2_000_000)
+
+    buys = {o.symbol: o for o in rb.plan_rebalance(prices) if o.action == "BUY"}
+
+    assert all("투자 비중 상한" not in o.reason for o in buys.values())
+
+
+def test_capped_buy_does_not_trigger_a_trim_sale(monkeypatch):
+    holdings, prices, positions, total = _dec11_book(hyundai_bought=True)
+    rb = _rebalancer(monkeypatch, holdings=holdings, positions=positions, total_value=total)
+
+    orders = rb.plan_rebalance(prices)
+
+    # 12/15 실제: 삼성전자 3주로 합계가 63%를 넘자 '배치율 초과 조정'으로 LG화학 1주를
+    # -15.9%에 팔았고, 정작 삼성전자 매수는 거부됐다. 상한까지만 사면 팔 이유가 없다.
+    assert not [o for o in orders if o.action == "SELL"]
+    assert [(o.symbol, o.quantity) for o in orders if o.action == "BUY"] == [("005930", 2)]

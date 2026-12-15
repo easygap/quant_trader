@@ -1068,6 +1068,17 @@ class BasketRebalancer:
         candidates.sort(key=lambda c: (0 if c[0].action == "SELL" else 1, -c[1]))
         orders: list[RebalanceOrder] = []
         total_trade_amount = 0.0
+        # 주문 단계는 '보유 전체 시가 + 이번 주문(슬리피지 포함)'이 총자산의 (주식 비중 +
+        # 허용 범위)를 넘으면 거부한다(_policy_exposure_limits → check_diversification).
+        # 계획이 같은 선을 지키지 않으면 거부될 주문을 매일 다시 낸다. 2026-12-14 대형주
+        # 계좌: 범위를 벗어난 삼성전자·현대차를 둘 다 목표까지 채우려 했는데, 범위 안의 비중
+        # 초과 종목(LG화학·신한지주·NAVER)은 팔지 않으니 합계가 63.9%가 돼 삼성전자가
+        # '전체 투자 비중 63% 초과'로 거부됐다. 상한까지만 사고, 나머지는 다음 리밸런싱에 맡긴다.
+        invest_cap_value = min(
+            1.0, self._stock_fraction() + float(self.rebalance_cfg.get("deployment_band", 0.03)),
+        ) * total_value
+        projected_invested = sum(prices.get(p.symbol, p.avg_price) * p.quantity for p in positions)
+        fill_buffer = 1.005  # 체결가 = 현재가 + 슬리피지(기본 0.05% × 최대 4배, 1틱). 넉넉히 0.5%.
         for order, notional in candidates:
             budget_left = max_turnover_amount - total_trade_amount
             if budget_left < min_trade:
@@ -1077,11 +1088,28 @@ class BasketRebalancer:
                 order.quantity = int(budget_left / order.price)
                 notional = order.quantity * order.price
                 order.reason += " (회전상한 부분 실행)"
+            if order.action == "BUY" and order.quantity > 0:
+                room = invest_cap_value - projected_invested
+                if notional * fill_buffer > room:
+                    order.quantity = max(0, int(room / (order.price * fill_buffer)))
+                    notional = order.quantity * order.price
+                    if order.quantity <= 0 or notional < min_trade:
+                        logger.info(
+                            "종목 {} 매수 보류: 투자 비중 상한 {:.1%}까지 남은 금액 {:,.0f}원으로는 최소 거래액 미달",
+                            order.symbol, invest_cap_value / total_value, max(0.0, room),
+                        )
+                        self._plan_diagnostics.append({
+                            "symbol": order.symbol, "code": "INVESTMENT_CAP",
+                            "reason": f"투자 비중 상한 {invest_cap_value / total_value:.0%}까지 남은 금액 부족",
+                        })
+                        continue
+                    order.reason += " (투자 비중 상한까지만)"
             if order.quantity <= 0 or notional < min_trade:
                 self._plan_diagnostics.append({"symbol": order.symbol, "code": "MIN_TRADE_AFTER_ROUNDING", "reason": "정수 수량·회전 한도 적용 후 최소 거래액 미달"})
                 continue
             orders.append(order)
             total_trade_amount += notional
+            projected_invested += notional if order.action == "BUY" else -notional
 
         # 3) 집계 배치율 보충: 종목별 드리프트가 전부 min_trade 미만이라 개별로는 아무것도
         #      못 사는데, 그 얇은 미달분을 합치면 설계 배치율에서 크게 벗어나 있는 상태를 채운다.
@@ -1145,6 +1173,7 @@ class BasketRebalancer:
                 ))
                 remaining -= notional
                 total_trade_amount += notional
+                projected_invested -= notional
         if shortfall > band and max_turnover_amount - total_trade_amount >= min_trade:
             logger.info(
                 "바스켓 '{}' 기존 주문 반영 후 투자금 {:,.0f}원 부족 "
@@ -1204,6 +1233,8 @@ class BasketRebalancer:
                     continue
                 if abs(remaining - notional) >= abs(remaining):
                     continue  # 앞선 체결로 격차가 줄어 더는 개선이 아님
+                if projected_invested + notional * fill_buffer > invest_cap_value:
+                    continue  # 주문 단계의 투자 비중 상한에 걸린다 — 2)와 같은 기준
                 orders.append(RebalanceOrder(
                     symbol=symbol, action="BUY", quantity=qty, price=price,
                     reason=(
@@ -1213,6 +1244,7 @@ class BasketRebalancer:
                 ))
                 remaining -= notional
                 total_trade_amount += notional
+                projected_invested += notional
 
         return self._finalize_plan(orders, summary, prices, positions, max_turnover_amount)
 
