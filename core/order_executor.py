@@ -349,7 +349,7 @@ class OrderExecutor:
             return {
                 "success": False,
                 "reason": (
-                    "중복 주문 가드 상태를 안전하게 기록하지 못해 "
+                    "중복 주문을 막는 기록을 남기지 못해 "
                     "실전 주문을 보류했습니다."
                 ),
                 "symbol": symbol,
@@ -1632,7 +1632,7 @@ class OrderExecutor:
             regime_adj = get_regime_adjusted_params(self.config)
             if not regime_adj.get("allow_buys", True):
                 reason_text = (
-                    "시장 국면 확인 실패 또는 bearish 상태로 신규 매수를 차단합니다: "
+                    "시장이 하락 추세이거나 추세를 확인하지 못해 신규 매수를 막았습니다: "
                     f"{regime_adj.get('regime', 'unknown')}"
                 )
                 logger.warning("종목 {} 매수 스킵: {}", symbol, reason_text)
@@ -1654,7 +1654,7 @@ class OrderExecutor:
             # 비활성 필터의 부가 로직 실패는 기존 동작을 유지하되, 필터가 켜진 상태에서
             # 국면 판별 자체가 실패하면 unknown으로 간주해 신규 BUY를 fail-closed 한다.
             if bool(self.config.trading.get("market_regime_filter", False)):
-                reason_text = f"시장 국면 확인 모듈 오류로 신규 매수를 차단합니다: {exc}"
+                reason_text = f"시장 추세를 확인하다 오류가 나서 신규 매수를 막았습니다: {exc}"
                 logger.exception("종목 {} 매수 스킵: {}", symbol, reason_text)
                 return {
                     "success": False,
@@ -2407,8 +2407,8 @@ class OrderExecutor:
                 return {
                     "success": False,
                     "reason": (
-                        "시장 국면 확인 실패 또는 bearish 상태로 고정수량 매수를 "
-                        "차단합니다"
+                        "시장이 하락 추세이거나 추세를 확인하지 못해 "
+                        "수량을 정해 둔 매수를 막았습니다"
                     ),
                     "market_regime_blocked": True,
                     "market_regime": regime_adj.get("regime", "unknown"),
@@ -2417,15 +2417,15 @@ class OrderExecutor:
             if not math.isfinite(position_scale) or position_scale <= 0:
                 return {
                     "success": False,
-                    "reason": "시장 국면 포지션 배수가 유효하지 않습니다",
+                    "reason": "시장 추세에 따른 비중 배수가 잘못됐습니다",
                     "market_regime_blocked": True,
                 }
             if position_scale < 1.0:
                 return {
                     "success": False,
                     "reason": (
-                        f"시장 국면이 포지션 {position_scale:.0%} 축소를 요구하므로 "
-                        "정확한 고정수량 주문을 거부합니다"
+                        f"시장 추세가 나빠 매수 금액을 평소의 {position_scale:.0%}로 줄여야 해서, "
+                        "수량을 정해 둔 주문은 거부했습니다"
                     ),
                     "market_regime_blocked": True,
                 }
@@ -2435,7 +2435,7 @@ class OrderExecutor:
             if bool(self.config.trading.get("market_regime_filter", False)):
                 return {
                     "success": False,
-                    "reason": f"시장 국면 확인 오류로 고정수량 매수를 차단합니다: {exc}",
+                    "reason": f"시장 추세를 확인하다 오류가 나서 수량을 정해 둔 매수를 막았습니다: {exc}",
                     "market_regime_blocked": True,
                 }
 

@@ -151,13 +151,16 @@ def _weight_text(fraction: float) -> str:
     return f"{text}%"
 
 
+_ETF_NAMES = {"069500": "KODEX 200", "357870": "TIGER CD금리"}
+
+
 def policy_label(weights: dict[str, float]) -> str:
-    """정책 기준 이름. 예: '069500 47.5% + 357870 47.5% + 현금 5%'.
+    """벤치마크 구성. 예: 'KODEX 200 47.5% + TIGER CD금리 47.5% + 현금 5%'.
 
     정수 퍼센트로 반올림하면 47.5%가 48%로 보여 합이 101%가 됐다. 현금은 1에서 뺀 값이라
     부동소수 오차로 -0.0이 나오지 않게 0에서 자른다.
     """
-    parts = [f"{sym} {_weight_text(w)}" for sym, w in (weights or {}).items()]
+    parts = [f"{_ETF_NAMES.get(sym, sym)} {_weight_text(w)}" for sym, w in (weights or {}).items()]
     cash = max(0.0, 1 - sum((weights or {}).values()))
     parts.append(f"현금 {_weight_text(cash)}")
     return " + ".join(parts)
@@ -169,30 +172,30 @@ def format_attribution(
     policy_label: str,
     market_label: str = "KODEX 200",
 ) -> list[str]:
-    """평가·주간 보고에 넣을 사람이 읽는 줄들."""
+    """평가와 주간 보고에 넣을 벤치마크 비교 문장."""
     lines: list[str] = []
     policy = metrics.get("policy_return_pct")
     market = metrics.get("market_return_pct")
     actual = metrics.get("attribution_nav_pct", metrics.get("nav_return_pct"))
     if policy is None or actual is None:
         return lines
-    head = f"계좌 {_signed(actual, 2)}% · 정책 기준({policy_label}) {_signed(policy, 2)}%"
+    head = f"계좌 {_signed(actual, 2)}% · 벤치마크({policy_label}) {_signed(policy, 2)}%"
     if market is not None:
-        head += f" · {market_label} {_signed(market, 2)}%"
+        head += f" · {_ETF_NAMES.get(market_label, market_label)} {_signed(market, 2)}%"
     lines.append(head)
     parts = []
     for key, label in (("allocation_effect_pct", "비중"), ("selection_effect_pct", "종목"),
-                       ("execution_effect_pct", "실행")):
+                       ("execution_effect_pct", "체결")):
         value = metrics.get(key)
         if value is not None:
             parts.append(f"{label} {_signed(value, 2)}%p")
     if parts:
-        lines.append("요인: " + " · ".join(parts))
+        lines.append("차이가 난 곳: " + " · ".join(parts))
     risk = metrics.get("active_risk") or {}
     if risk.get("tracking_error_pct") is not None:
-        text = (f"정책 기준 대비 연환산 {_signed(risk['active_return_annual_pct'], 1)}%p, 추적오차 {risk['tracking_error_pct']:.1f}%, "
-                f"정보비율 {_signed(risk['information_ratio'], 2)} ({risk['observations']}일)")
+        text = (f"벤치마크 대비 연환산 {_signed(risk['active_return_annual_pct'], 1)}%p, 추적오차 {risk['tracking_error_pct']:.1f}%, "
+                f"정보비율 {_signed(risk['information_ratio'], 2)} ({risk['observations']}일 기준)")
         if risk.get("years_for_t2"):
-            text += f" — 이 정보비율이 우연이 아니라고 말하려면 약 {risk['years_for_t2']:.0f}년 기록이 필요"
+            text += f". 운이 아니라고 보려면 이런 성적이 {risk['years_for_t2']:.0f}년쯤 이어져야 합니다"
         lines.append(text)
     return lines

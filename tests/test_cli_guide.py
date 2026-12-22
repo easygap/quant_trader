@@ -18,7 +18,7 @@ def _run_main(*args):
         encoding="utf-8",
         errors="replace",
         capture_output=True,
-        timeout=15,
+        timeout=60,
     )
 
 

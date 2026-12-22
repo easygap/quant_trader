@@ -18,12 +18,12 @@ SEMICONDUCTOR_SYMBOLS = frozenset({"005930", "000660", "091160", "091230", "3965
 DEFAULT_SEMIS_SHARE_OF_INDEX = 0.5
 
 DEFAULT_SCENARIOS: tuple[dict[str, Any], ...] = (
-    {"key": "day_minus_10", "name": "하루 -10% (2026-06-23 -9.99%와 같은 날)", "kind": "uniform", "equity": -0.10},
-    {"key": "crash_2026", "name": "2026-06-22 고점 → 11-25 저점 재현", "kind": "replay",
+    {"key": "day_minus_10", "name": "하루 -10% (2026년 6월 23일 -9.99%)", "kind": "uniform", "equity": -0.10},
+    {"key": "crash_2026", "name": "2026년 급락 재현 (6월 22일 고점 → 11월 25일 저점)", "kind": "replay",
      "start": "2026-06-22", "end": "2026-11-25"},
-    {"key": "gfc", "name": "2008년 금융위기 규모 (지수 -54.5%)", "kind": "uniform", "equity": GFC_DRAWDOWN},
+    {"key": "gfc", "name": "2008년 금융위기급 (지수 -54.5%)", "kind": "uniform", "equity": GFC_DRAWDOWN},
     {"key": "semis", "name": "반도체 -50%, 나머지 주식 -20%", "kind": "semis", "semis": -0.50, "other": -0.20},
-    {"key": "one_name", "name": "가장 큰 종목 하나 -30%", "kind": "single", "shock": -0.30},
+    {"key": "one_name", "name": "비중 1위 종목 하나만 -30%", "kind": "single", "shock": -0.30},
 )
 
 
@@ -126,12 +126,12 @@ def format_stress(report: dict[str, Any], *, limit: int = 5) -> list[str]:
     lines = []
     for row in report.get("scenarios", [])[:limit]:
         if not row.get("available"):
-            lines.append(f"{row['name']}: 자료 부족({', '.join(row.get('missing') or [])})")
+            lines.append(f"{row['name']}: 시세가 부족해 계산 못 함({', '.join(row.get('missing') or [])})")
             continue
         text = f"{row['name']}: {row['loss']:+,}원 ({row['loss_pct']:+.1f}%), 주식 비중 {row['stock_weight_after_pct']:.0f}%"
         if "rebuy_to_target" in row:
             if row["rebuy_to_target"] > 0:
-                text += f", 원래 비중까지 {row['rebuy_to_target']:,}원 매수 필요"
-                text += "(현금 있음)" if row["rebuy_funded"] else "(현금 부족)"
+                text += f", 목표 비중까지 {row['rebuy_to_target']:,}원 더 사야 함"
+                text += "(현금 충분)" if row["rebuy_funded"] else "(현금 부족)"
         lines.append(text)
     return lines

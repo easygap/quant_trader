@@ -274,7 +274,7 @@ def test_underdeployed_account_does_not_sell_inside_band(monkeypatch):
     should, reason = rb.should_rebalance(prices)
     orders = rb.plan_rebalance(prices)
 
-    assert should is True and "배치율" in reason
+    assert should is True and "주식 비중이 목표보다" in reason
     assert [o for o in orders if o.action == "SELL"] == []
     codes = {d["symbol"]: d["code"] for d in rb._plan_diagnostics}
     assert codes.get("005490") == "WITHIN_BAND"

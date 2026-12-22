@@ -115,11 +115,12 @@ def test_regime_handles_empty_and_garbage():
 
 def test_format_regime_line_leads_with_capture():
     line = format_regime_line(split_by_regime([(1.0, 2.0), (-1.0, -2.0)]))
-    assert "포착" in line and "상승" in line and "하락" in line
+    assert "오른 날" in line and "상승분의 50%" in line
+    assert "내린 날" in line and "하락분의 50%" in line
 
 
 def test_format_regime_line_when_no_samples():
-    assert "불가" in format_regime_line(split_by_regime([]))
+    assert "부족" in format_regime_line(split_by_regime([]))
 
 
 # --------------------------------------------------------------- 리스크 지표
@@ -139,7 +140,7 @@ def test_risk_metrics_refuses_to_invent_stability():
     assert m["samples"] == 1
     assert m["vol_annual_pct"] is None
     assert m["sharpe_annual"] is None
-    assert "산출 불가" in format_risk_line(m)
+    assert "계산할 수 없습니다" in format_risk_line(m)
 
 
 def test_risk_metrics_empty():

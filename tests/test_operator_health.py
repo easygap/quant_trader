@@ -39,7 +39,7 @@ class TestSummarizeRuntimeState:
         # 영원히 ATTENTION이 되어 진짜 장애를 못 알아본다(게이트 NO-GO 강등과 동일 원칙).
         out = summarize_runtime_state(_state("rotation", "blocked_insufficient_evidence"))
         assert out["verdict"] == "OK"
-        assert any("승격 대기" in n for n in out["notes"])  # 라벨로는 계속 표시
+        assert any("실전 전환 대기" in n for n in out["notes"])  # 라벨로는 계속 표시
 
     def test_idle_state_with_freeze_or_anomaly_still_alarms(self):
         # 대기 상태여도 수동 동결·이상 징후는 실제 개입 신호 — 경보 유지
@@ -109,7 +109,7 @@ class TestBuildOperatorHealth:
         assert out["verdict"] == "OK"
         assert out["strategy_count"] == 2
         assert out["attention_items"] == []
-        assert "운영 정상" in out["headline"]
+        assert out["headline"].startswith("이상 없음")
 
     def test_one_frozen_makes_blocked(self):
         states = [_state("scoring", "normal"), _state("rotation", "frozen")]
@@ -136,7 +136,7 @@ class TestBuildOperatorHealth:
                     "live_candidates": [], "promotion_artifact_freshness": {"stale": False}}
         out = build_operator_health(states, blockers)
         assert out["verdict"] == "OK"
-        assert "NO-GO" in out["headline"]
+        assert "실전 전환: 불가" in out["headline"]
         assert out["blockers"]["hard_blocker_count"] == 1  # 게이트 차원 정보는 보존
 
     def test_stale_artifact_still_degrades_overall_verdict(self):
@@ -184,19 +184,19 @@ class TestSummarizeBasketOperation:
     def test_no_enabled_baskets_is_ok_with_note(self):
         out = self._summ(enabled_baskets=[])
         assert out["verdict"] == "OK"
-        assert any("운영 안 함" in n for n in out["notes"])
+        assert any("운영 중인 계좌가 없습니다" in n for n in out["notes"])
 
     def test_enabled_but_no_snapshot_is_attention(self):
         out = self._summ(last_snapshot_date=None)
         assert out["verdict"] == "ATTENTION"
-        assert any("스냅샷 없음" in n for n in out["notes"])
+        assert any("자산 기록이 하나도 없습니다" in n for n in out["notes"])
 
     def test_stale_snapshot_is_attention(self):
         from datetime import date
         out = self._summ(last_snapshot_date=date(2026, 6, 1), today=date(2026, 6, 10))
         assert out["verdict"] == "ATTENTION"
         assert out["stale_days"] == 9
-        assert any("끊김" in n for n in out["notes"])
+        assert any("마지막 자산 기록" in n and "9일 전" in n for n in out["notes"])
 
     def test_weekend_gap_within_threshold_is_ok(self):
         """금요일 스냅샷 → 화요일 점검(4일)은 주말+월 휴장 커버로 OK."""
@@ -217,7 +217,7 @@ class TestSummarizeBasketOperation:
         # 신선한 스냅샷이라도 배치율 미달(59% vs 설계 80%, -21%p > 5%p)이면 ATTENTION
         out = self._summ(deployment_ratio=0.59, design_fraction=0.80)
         assert out["verdict"] == "ATTENTION"
-        assert any("배치율" in n for n in out["notes"])
+        assert any("주식 비중이 59%" in n and "모자랍니다" in n for n in out["notes"])
         assert out["deployment_ratio"] == 0.59
 
     def test_deployment_within_tolerance_stays_ok(self):
@@ -314,7 +314,7 @@ class TestSummarizeDeployment:
         # 60/40이 조용히 70/30이 된다. 현금 래칫의 반대 방향이라 같이 본다(2026-09-23).
         out = self._f(0.90, 0.80)
         assert out["verdict"] == "ATTENTION"
-        assert "설계보다 높다" in out["note"]
+        assert "10.0%p 높습니다" in out["note"]
 
     def test_small_overdeployment_is_ok(self):
         assert self._f(0.83, 0.80)["verdict"] == "OK"
@@ -349,7 +349,7 @@ class TestBuildOperatorHealthWithBasket:
         )
         assert health["verdict"] == "ATTENTION"
         assert health["basket"]["verdict"] == "ATTENTION"
-        assert any(item.startswith("basket:") for item in health["attention_items"])
+        assert any("자산 기록이 하나도 없습니다" in item for item in health["attention_items"])
 
     def test_without_basket_input_section_is_none(self):
         """하위 호환: basket_operation 미전달 시 기존 동작 그대로."""

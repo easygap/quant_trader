@@ -161,7 +161,7 @@ class TestTrigger:
         })
         should, reason = rebalancer.should_rebalance()
         assert should is True
-        assert "드리프트" in reason
+        assert "가장 벌어진 종목" in reason and "%p (기준" in reason
 
     def test_drift_trigger_skips(self, rebalancer):
         rebalancer.get_current_weights = MagicMock(return_value={
@@ -781,7 +781,7 @@ class TestBasketAccountIsolation:
         from core.basket_rebalancer import check_basket_account_isolation
         issues = check_basket_account_isolation(["a", "b"], self._config(), "live")
         assert len(issues) == 1
-        assert "공유" in issues[0]
+        assert "실계좌가 '11111111-01'로 같습니다" in issues[0]
 
     def test_two_live_baskets_separate_accounts_pass(self):
         """live에서 kis_api.accounts로 바스켓별 계좌를 분리하면 통과."""
@@ -799,7 +799,7 @@ class TestBasketAccountIsolation:
             raise RuntimeError("config broken")
         cfg.get_account_no = boom
         issues = check_basket_account_isolation(["a", "b"], cfg, "live")
-        assert len(issues) == 1 and "fail-closed" in issues[0]
+        assert len(issues) == 1 and "계좌번호를 찾지 못했습니다" in issues[0]
 
 
 class TestUnfillableSlotWarning:

@@ -360,11 +360,11 @@ def collect_market_intelligence(config=None, *, transport=None, dart_api_key=Non
                          "endpoint": "https://opendart.fss.or.kr/api/list.json", "authentication": "configured_api_key"},
                         {"provider": "NAVER Securities public web", "endpoint_template": NAVER_URL,
                          "documentation_url": None, "authentication": "public", "contracted_api": False}],
-            "limitations": ["공시 접수일은 날짜 정밀도이며 실제 공개 시각을 제공하지 않습니다. 관측 전 시점에 알았던 정보로 취급하지 않습니다.",
-                            "수급은 NAVER 증권 공개 웹 자료의 순매수 수량(주)이며 거래대금·시장 전체 합계·계약된 KRX 원본 피드가 아닙니다.",
-                            "거래소별 집계 범위와 공급자 공개 시각은 제공되지 않습니다. 현재일 수급은 제외합니다.",
-                            "공시 정정은 별도 접수번호 또는 공급자 내용 변경으로 보존하며 원 공시와의 연결을 추정하지 않습니다.",
-                            "연구 자료 수집이며 주문·전략 승격·목표 비중을 변경하지 않습니다."]}
+            "limitations": ["공시는 날짜까지만 나오고 시각은 알 수 없습니다. 수집하기 전에 이미 알던 정보로 치지 않습니다.",
+                            "수급은 네이버 증권의 순매수 수량(주)입니다. 거래대금이나 시장 전체 합계가 아니고, 거래소와 계약한 데이터도 아닙니다.",
+                            "어느 거래소까지 합친 값인지, 언제 나온 값인지는 알 수 없습니다. 당일 수급은 넣지 않습니다.",
+                            "정정 공시는 따로 저장합니다. 어느 공시를 고친 것인지 짐작해서 연결하지 않습니다.",
+                            "참고용입니다. 주문이나 목표 비중은 바뀌지 않습니다."]}
 
 
 def _atomic_json(path, value, *, immutable=False):

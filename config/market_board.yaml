@@ -1,0 +1,131 @@
+# =============================================================
+# 오늘의 시장 화면에 나오는 자산, 테마, 투자 방식 목록
+# =============================================================
+# 보기만 하는 목록이다. 여기서 넣고 빼도 주문이나 목표 비중은 그대로다.
+#
+# 테마 ETF는 2026-12-22에 상장돼 있던 것 중 순자산이 크고 그 테마만 담는 상품으로 골랐다
+# (레버리지·인버스·커버드콜 제외). 지금까지 살아남은 큰 ETF만 모은 셈이라 과거 수익률이
+# 실제보다 좋게 나올 수 있다. 목록을 바꾸면 styles_since도 그날로 바꾼다.
+# =============================================================
+version: 1
+history_calendar_days: 1000        # 투자 방식 비교에 필요한 기간(약 2년 반)
+
+# 자산별 수익률. 추세는 cash(CD금리)보다 높은지로 판단한다.
+assets:
+  - {symbol: "069500", name: "코스피200", etf: "KODEX 200", role: index}
+  - {symbol: "229200", name: "코스닥150", etf: "KODEX 코스닥150"}
+  - {symbol: "360750", name: "S&P500", etf: "TIGER 미국S&P500"}
+  - {symbol: "411060", name: "금", etf: "ACE KRX금현물"}
+  - {symbol: "148070", name: "국고채 10년", etf: "KIWOOM 국고채10년"}
+  - {symbol: "305080", name: "미국채 10년", etf: "TIGER 미국채10년선물"}
+  - {symbol: "456610", name: "달러", etf: "TIGER 미국달러SOFR금리액티브(합성)"}
+  - {symbol: "357870", name: "CD금리", etf: "TIGER CD금리투자KIS(합성)", role: cash}
+
+themes:
+  - {symbol: "396500", name: "반도체", etf: "TIGER 반도체TOP10"}
+  - {symbol: "305720", name: "2차전지", etf: "KODEX 2차전지산업"}
+  - {symbol: "449450", name: "방산", etf: "PLUS K방산"}
+  - {symbol: "466920", name: "조선", etf: "SOL 조선TOP3플러스"}
+  - {symbol: "434730", name: "원자력", etf: "HANARO 원자력iSelect"}
+  - {symbol: "487240", name: "전력설비", etf: "KODEX AI전력핵심설비"}
+  - {symbol: "445290", name: "로봇", etf: "KODEX 로봇액티브"}
+  - {symbol: "421320", name: "우주항공", etf: "PLUS 우주항공"}
+  - {symbol: "364970", name: "바이오", etf: "TIGER 바이오TOP10"}
+  - {symbol: "228790", name: "화장품", etf: "TIGER 화장품"}
+  - {symbol: "091170", name: "은행", etf: "KODEX 은행"}
+  - {symbol: "102970", name: "증권", etf: "KODEX 증권"}
+  - {symbol: "140700", name: "보험", etf: "KODEX 보험"}
+  - {symbol: "091180", name: "자동차", etf: "KODEX 자동차"}
+  - {symbol: "117700", name: "건설", etf: "KODEX 건설"}
+  - {symbol: "117680", name: "철강", etf: "KODEX 철강"}
+  - {symbol: "117460", name: "에너지·화학", etf: "KODEX 에너지화학"}
+  - {symbol: "300950", name: "게임", etf: "KODEX 게임산업"}
+  - {symbol: "475050", name: "K팝·엔터", etf: "ACE KPOP포커스"}
+  - {symbol: "438900", name: "K푸드", etf: "HANARO Fn K-푸드"}
+  - {symbol: "228800", name: "여행·레저", etf: "TIGER 여행레저"}
+  - {symbol: "307520", name: "지주회사", etf: "TIGER 지주회사"}
+  - {symbol: "161510", name: "고배당", etf: "PLUS 고배당주"}
+  - {symbol: "495050", name: "밸류업", etf: "RISE 코리아밸류업"}
+  - {symbol: "329200", name: "리츠", etf: "TIGER 리츠부동산인프라"}
+  - {symbol: "133690", name: "나스닥100", etf: "TIGER 미국나스닥100"}
+  - {symbol: "381180", name: "미국 반도체", etf: "TIGER 미국필라델피아반도체나스닥"}
+  - {symbol: "371160", name: "중국 테크", etf: "TIGER 차이나항셍테크"}
+  - {symbol: "241180", name: "일본", etf: "TIGER 일본니케이225"}
+  - {symbol: "453870", name: "인도", etf: "TIGER 인도니프티50"}
+  - {symbol: "439870", name: "국고채 30년", etf: "KODEX 국고채30년액티브"}
+  - {symbol: "144600", name: "은", etf: "KODEX 은선물(H)"}
+  - {symbol: "261220", name: "원유", etf: "KODEX WTI원유선물(H)"}
+
+# 환율과 해외 지표. 미국 연준(FRED)에서 키 없이 받을 수 있고, 하루 이틀 늦게 올라온다.
+# 미국 하이일드 스프레드가 벌어지면 외국인 순매수가 줄어드는 편이다(상관계수 -0.58, 하나증권 2026-11).
+background:
+  - {series: DEXKOUS, name: "원/달러 환율", unit: "원", digits: 0, about: "오르면 원화 약세"}
+  - {series: DGS10, name: "미국 10년 금리", unit: "%", about: "오르면 주식·채권에 부담"}
+  - {series: BAMLH0A0HYM2, name: "미국 하이일드 스프레드", unit: "%p", about: "벌어지면 위험자산 회피 신호"}
+  - {series: VIXCLS, name: "VIX", digits: 1, about: "20 아래면 안정, 30을 넘으면 불안"}
+
+# 레버리지 ETF와 곱버스 ETF의 상장 좌수를 매일 저장한다. 레버리지 쪽이 1표준편차 더 늘면
+# 석 달 뒤 코스피가 1.6% 낮았다는 논문이 있다(박하연, 한국증권학회지 2024, 2017~2022년 자료).
+# 2023년 이후에도 맞는지 확인하지 못해서 저장만 하고 매매에는 쓰지 않는다.
+speculation:
+  up: ["122630", "267770", "252400", "253150", "253250"]
+  down: ["252670", "252710", "252420", "253160", "253230"]
+
+# 투자 방식별 수익률. 주문은 내지 않고 시세로만 계산한다. 규칙은 아래 날짜에 확정했고,
+# 그 전 수익률은 지난 시세로 거꾸로 계산한 값이라 참고만 한다.
+# 추세추종 백테스트 결과는 docs/TREND_TRACK_20261222.md에 있다.
+styles_since: "2026-12-22"
+styles:
+  - key: index_kr
+    name: "코스피200만 보유"
+    about: "KODEX 200을 사서 계속 보유"
+    kind: hold
+    weights: {"069500": 1.0}
+  - key: index_us
+    name: "S&P500만 보유"
+    about: "TIGER 미국S&P500을 사서 계속 보유(환율 영향 포함)"
+    kind: hold
+    weights: {"360750": 1.0}
+  - key: dividend
+    name: "고배당주만 보유"
+    about: "PLUS 고배당주를 사서 계속 보유"
+    kind: hold
+    weights: {"161510": 1.0}
+  - key: all_weather
+    name: "4개 자산 균등 보유"
+    about: "코스피200, S&P500, 금, 국고채 10년을 25%씩 보유"
+    kind: hold
+    weights: {"069500": 0.25, "360750": 0.25, "411060": 0.25, "148070": 0.25}
+  - key: trend
+    name: "추세추종"
+    about: "위 4개 자산을 3·6·12개월 추세가 좋을 때만 보유. 백테스트에서 탈락해 계좌는 만들지 않음"
+    kind: trend
+    risk: ["069500", "360750", "411060", "148070"]
+    cash: "357870"
+  - key: theme_chase
+    name: "급등 테마 따라가기"
+    about: "최근 1개월 수익률 상위 3개 테마로 매달 교체"
+    kind: momentum
+    pool: themes
+    lookback_days: 21
+    pick: top
+    count: 3
+    cash: "357870"
+  - key: theme_steady
+    name: "강세 테마 따라가기"
+    about: "최근 6개월 수익률 상위 3개 테마로 매달 교체"
+    kind: momentum
+    pool: themes
+    lookback_days: 126
+    pick: top
+    count: 3
+    cash: "357870"
+  - key: theme_fallen
+    name: "낙폭과대 테마 매수"
+    about: "최근 6개월 수익률 하위 3개 테마로 매달 교체"
+    kind: momentum
+    pool: themes
+    lookback_days: 126
+    pick: bottom
+    count: 3
+    cash: "357870"

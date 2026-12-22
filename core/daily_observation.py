@@ -93,16 +93,16 @@ def read_daily_observation(output_dir=None, *, now=None):
                 or not isinstance(report.get("jobs"), dict) or stamp > current + timedelta(minutes=5)):
             raise ValueError("invalid daily observation report")
         if report["status"] == "running" and current - stamp > timedelta(minutes=20):
-            return {**report, "status": "interrupted", "issues": ["일일 관측 실행의 완료 기록이 없습니다."]}
+            return {**report, "status": "interrupted", "issues": ["자동 수집이 중간에 끊겼습니다."]}
         checked_session = _checked_close_session(report)
         if checked_session < _expected_session(current):
             return {**report, "expected_close_session": checked_session,
-                    "status": "stale", "issues": ["새 거래일의 종가 관측 실행이 필요합니다."]}
+                    "status": "stale", "issues": ["가장 최근 거래일의 종가를 아직 기록하지 않았습니다."]}
         return {**report, "expected_close_session": checked_session}
     except FileNotFoundError:
-        return {"status": "not_started", "issues": ["아직 종가·수집 통합 실행 기록이 없습니다."]}
+        return {"status": "not_started", "issues": ["자동 수집이 아직 한 번도 돌지 않았습니다."]}
     except (OSError, ValueError, TypeError, KeyError):
-        return {"status": "unavailable", "issues": ["일일 관측 실행 기록을 읽을 수 없습니다."]}
+        return {"status": "unavailable", "issues": ["자동 수집 기록을 읽지 못했습니다."]}
 
 
 def _run_child(command, timeout):
@@ -132,9 +132,9 @@ def _run_child(command, timeout):
 def run_daily_observation(output_dir=None):
     from core.runtime_lock import process_runtime_lock
     directory = _directory(output_dir)
-    with process_runtime_lock(directory / ".runner.lock", label="일일 종가·자료 관측") as acquired:
+    with process_runtime_lock(directory / ".runner.lock", label="하루 종가·자료 기록") as acquired:
         if not acquired:
-            return {"status": "busy", "issues": ["다른 일일 관측 실행이 진행 중입니다."]}
+            return {"status": "busy", "issues": ["자동 수집이 이미 돌고 있습니다."]}
         now = _now()
         deadline = time.monotonic() + 900
         report = {"schema_version": 1, "run_id": uuid.uuid4().hex, "status": "running",
@@ -152,7 +152,7 @@ def run_daily_observation(output_dir=None):
             report["updated_at"] = _now().isoformat()
             _save(report, directory)
             if shutil.disk_usage(directory).free < 256 * 1024 * 1024:
-                job.update(status="disk_pressure", issue="저장 공간 부족으로 관측을 보류했습니다.")
+                job.update(status="disk_pressure", issue="저장 공간이 부족해 실행하지 않았습니다.")
             else:
                 try:
                     remaining = deadline - time.monotonic()
@@ -162,7 +162,7 @@ def run_daily_observation(output_dir=None):
                     job.update(status="completed" if code == 0 else "attention", returncode=code,
                                data_status=data["status"])
                     if name == "close":
-                        job["result"] = {key: data[key] for key in ("expected_session", "last_completed_session", "baskets", "coverage", "issues") if key in data}
+                        job["result"] = {key: data[key] for key in ("expected_session", "last_completed_session", "baskets", "recovered", "coverage", "issues") if key in data}
                     else:
                         job["result"] = {"jobs": data.get("jobs", {}), "issues": data.get("issues", [])}
                     allowed = {"completed", "awaiting_close"} if name == "close" else {"completed"}
@@ -171,7 +171,7 @@ def run_daily_observation(output_dir=None):
                     elif name == "close" and data["status"] == "awaiting_close" and code == 0:
                         job["status"] = "awaiting_close"
                 except subprocess.TimeoutExpired:
-                    job.update(status="timeout", issue="관측 실행 시간 제한 초과")
+                    job.update(status="timeout", issue="시간이 너무 걸려 중단했습니다.")
                 except Exception as exc:
                     job.update(status="failed", issue=type(exc).__name__)
             job["completed_at"] = _now().isoformat()

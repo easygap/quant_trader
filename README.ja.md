@@ -12,21 +12,21 @@
 
 ## 口座と運用成績
 
-![デモ取引口座の運用成績、日付の選択、立体・平面チャートの切り替え](docs/images/readme-walkthrough-20260922.gif)
+![デモ取引口座の運用成績、日付の選択、立体・平面チャートの切り替え](docs/images/readme-walkthrough-20261222.gif)
 
-このページの画像はすべて、2026年9月22日に撮影したデモ取引の画面です。[静止画で見る](docs/images/readme-account-20260922.png)
+このページの画像はすべて、2026年12月22日に撮影したデモ取引の画面です。[静止画で見る](docs/images/readme-account-20261222.png)
 
 投資元本、評価額、月別リターンをまとめて確認できます。追加入金は利益に含めません。期間や日付を選んで、口座の推移を振り返れます。
 
 ## 保有銘柄
 
-![韓国株の保有数量、平均取得単価、現在の比率と目標比率](docs/images/readme-holdings-20260922.png)
+![韓国株の保有数量、平均取得単価、現在の比率と目標比率](docs/images/readme-holdings-20261222.png)
 
-保有数量や平均取得単価に加え、現在の配分比率と目標比率を比較できます。表の比率は**取得金額ベース**です。時価による評価額と評価損益は、表の下に表示します。
+保有数量や平均取得単価に加え、現在の配分比率と目標比率を比較できます。表には**取得金額ベース**（`매입 비중`）と直近の価格ベース（`평가 비중`）の比率が並びます。時価による評価額と評価損益は、表の下に表示します。
 
 ## 日別データとCSV出力
 
-![日別の評価額・投資元本・リターンと、ピークからの下落率](docs/images/history-table-20260922.png)
+![日別の評価額・投資元本・リターンと、ピークからの下落率](docs/images/history-table-20261222.png)
 
 日別データは表で確認でき、CSVで保存してExcelなどでも使えます。画面では100件ずつ表示し、CSVには選択した期間の全件を出力します。
 
@@ -44,14 +44,14 @@
 <details>
 <summary>自動売買の稼働状況</summary>
 
-![前回の実行時刻、取引停止の有無、証券会社との接続状況](docs/images/readme-operations-20260922.png)
+![前回の実行時刻、取引停止の有無、証券会社との接続状況](docs/images/readme-operations-20261222.png)
 
 </details>
 
 <details>
 <summary>スマートフォンでの表示</summary>
 
-<a href="docs/images/dashboard-mobile-20260922.png"><img src="docs/images/readme-mobile-20260922.png" alt="スマートフォン幅で表示した口座情報とチャート" width="300"></a>
+<img src="docs/images/readme-mobile-20261222.png" alt="スマートフォン幅で表示した口座情報とチャート" width="300">
 
 初期設定では、起動したPCからのみアクセスできます。スマートフォンから接続するには[別途設定が必要です](docs/ja/GETTING_STARTED.md#別の端末からのアクセス)。
 

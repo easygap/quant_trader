@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KST = ZoneInfo("Asia/Seoul")
 COMMANDS = {
     "market": ("market_research.py",),
+    "market_board": ("market_board.py",),
     "intelligence": ("market_intelligence.py",),
     "paper_validation": ("paper_validation.py", "collect"),
 }
@@ -90,7 +91,7 @@ def read_research_operations(output_dir=None, *, now=None):
         current = now or _now()
         age = current - updated
         if age < timedelta(minutes=-5):
-            return {"status": "invalid", "issues": ["실행 기록 시각이 미래입니다."]}
+            return {"status": "invalid", "issues": ["실행 기록의 시각이 지금보다 뒤입니다."]}
         config = _config()
         period = _collection_period(current)
         captured = report.get("collection_period") or _collection_period(started)
@@ -101,22 +102,22 @@ def read_research_operations(output_dir=None, *, now=None):
         # Wall-clock age alone makes valid Friday observations look stale over a
         # weekend/holiday. Check required sessions and the settled-close phase.
         if report.get("status") == "running" and age > timedelta(minutes=15):
-            report = {**report, "status": "interrupted", "issues": ["수집 프로세스의 완료 기록이 없습니다."]}
+            report = {**report, "status": "interrupted", "issues": ["수집이 중간에 끊겼습니다."]}
         elif report.get("status") != "running" and (phase_missing or session_missing or report["config_changed"]):
             issues = []
             if phase_missing:
-                issues.append("장마감 확정 시간 이후의 수집 실행 기록이 없습니다.")
+                issues.append("장 마감 뒤에 수집이 돌지 않았습니다.")
             if session_missing:
-                issues.append("최신 완료 거래일을 대상으로 한 수집 실행 기록이 없습니다.")
+                issues.append("가장 최근 거래일 데이터를 아직 수집하지 않았습니다.")
             if report["config_changed"]:
-                issues.append("자동 수집 설정이 마지막 실행 이후 변경되었습니다.")
+                issues.append("마지막 수집 뒤에 수집 설정이 바뀌었습니다.")
             report = {**report, "status": "stale", "issues": issues}
         report["automatic_enabled"] = bool(config.get("enabled")) and os.environ.get("QUANT_RESEARCH_AUTOMATION_DISABLED", "").lower() not in {"1", "true", "yes"}
         return report
     except FileNotFoundError:
-        return {"status": "not_started", "issues": ["아직 자동 수집 실행 기록이 없습니다."]}
+        return {"status": "not_started", "issues": ["자동 수집이 아직 한 번도 돌지 않았습니다."]}
     except (ValueError, TypeError, KeyError, OSError, yaml.YAMLError):
-        return {"status": "unavailable", "issues": ["자동 수집 기록을 읽을 수 없습니다."]}
+        return {"status": "unavailable", "issues": ["자동 수집 기록을 읽지 못했습니다."]}
 
 
 def _data_status(name):
@@ -126,6 +127,9 @@ def _data_status(name):
     elif name == "intelligence":
         from core.market_intelligence import read_market_intelligence
         data = read_market_intelligence()
+    elif name == "market_board":
+        from core.market_board import read_market_board
+        data = read_market_board()
     else:
         from core.paper_validation import read_paper_validation
         data = read_paper_validation()
@@ -134,7 +138,9 @@ def _data_status(name):
 
 
 def _healthy_data(name, status):
-    return status in ({"ready"} if name != "paper_validation" else {"observing", "inactive", "collecting"})
+    # 종목 수십 개를 모으므로 한두 개가 비어도 쓸 수 있다. 빠진 것은 화면에 적힌다.
+    healthy = {"paper_validation": {"observing", "inactive", "collecting"}, "market_board": {"ready", "partial"}}
+    return status in healthy.get(name, {"ready"})
 
 
 def run_research_operations(*, force=False, trigger="manual", output_dir=None):
@@ -194,7 +200,7 @@ def run_research_operations(*, force=False, trigger="manual", output_dir=None):
                         _save(report, directory)
                         continue
                 if shutil.disk_usage(directory).free < float(config.get("minimum_free_mb", 256)) * 1024 * 1024:
-                    job.update(status="disk_pressure", issue="자료 저장 공간이 부족하여 수집을 보류했습니다.")
+                    job.update(status="disk_pressure", issue="저장 공간이 부족해 수집하지 않았습니다.")
                     job["completed_at"] = _now().isoformat()
                     report["updated_at"] = job["completed_at"]
                     _save(report, directory)
@@ -208,10 +214,10 @@ def run_research_operations(*, force=False, trigger="manual", output_dir=None):
                 job["returncode"] = result.returncode
                 job["status"] = "completed" if result.returncode == 0 else "failed"
                 job["data_status"] = _data_status(name)
-                if str(job["data_status"]).lower() in {"partial", "unavailable", "stale", "invalid", "error", "failed", "attention", "data_gaps", "corrupt", "not_started", "unknown"}:
+                if not _healthy_data(name, job["data_status"]) and str(job["data_status"]).lower() in {"partial", "unavailable", "stale", "invalid", "error", "failed", "attention", "data_gaps", "corrupt", "not_started", "unknown"}:
                     job["status"] = "attention" if result.returncode == 0 else "failed"
             except subprocess.TimeoutExpired:
-                job.update(status="timeout", issue="자료 수집 시간 제한 초과")
+                job.update(status="timeout", issue="시간이 너무 걸려 수집을 중단했습니다.")
             except Exception as exc:
                 # Exception messages can contain authenticated provider URLs.
                 job.update(status="failed", issue=type(exc).__name__)

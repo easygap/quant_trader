@@ -14,9 +14,13 @@ class SessionHours(NamedTuple):
         return self.close_at + timedelta(minutes=30)
 
 
-# 2026년 수능일 정규장. 거래소가 공지한 날짜에만 적용한다.
-# https://kind.krx.co.kr/external/2026/11/05/000141/20261105000216/99303.htm
-_SPECIAL_SESSIONS = {date(2026, 11, 19): (time(10), time(16, 30))}
+# 개장이나 마감 시각이 다른 날. 거래소가 공지한 날짜에만 적용한다.
+_SPECIAL_SESSIONS = {
+    # 수능일. https://kind.krx.co.kr/external/2026/11/05/000141/20261105000216/99303.htm
+    date(2026, 11, 19): (time(10), time(16, 30)),
+    # 새해 첫 거래일은 개장식 때문에 한 시간 늦게 열고 평소대로 닫는다(거래소 2026-12-17 안내).
+    date(2027, 1, 4): (time(10), time(15, 30)),
+}
 
 
 def read_krx_holidays(path: Path = Path(__file__).resolve().parents[1] / "config" / "holidays.yaml") -> set[str]:

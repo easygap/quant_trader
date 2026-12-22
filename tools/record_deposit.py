@@ -46,14 +46,14 @@ def record_basket_deposit(
     try:
         amount = float(amount)
     except (TypeError, ValueError):
-        return {"ok": False, "error": "금액이 숫자가 아닙니다"}
+        return {"ok": False, "error": "금액은 숫자로 입력하세요"}
     # isfinite 필수: json.loads는 Infinity/NaN 리터럴을 기본 허용하고, NaN은
     # `<= 0` 비교가 False라 양수 검사를 그대로 통과한다 — 기록되면 현금·원금·TWR
     # 합산이 전부 오염된다(웹 POST·CLI --amount inf 둘 다 실제로 뚫리던 구멍).
     if not math.isfinite(amount):
-        return {"ok": False, "error": "금액이 유한한 숫자가 아닙니다"}
+        return {"ok": False, "error": "금액을 다시 확인하세요"}
     if amount <= 0:
-        return {"ok": False, "error": "입금액은 양수여야 합니다"}
+        return {"ok": False, "error": "금액은 0원보다 커야 합니다"}
     # note는 컬럼 정의가 200자지만 SQLite는 길이를 강제하지 않는다 — 서버측 절단.
     note = str(note or "")[:200]
 
@@ -61,7 +61,7 @@ def record_basket_deposit(
     config = Config.get()
     baskets = BasketRebalancer._load_baskets_config()
     if basket_name not in baskets:
-        return {"ok": False, "error": f"바스켓 '{basket_name}' 설정 없음"}
+        return {"ok": False, "error": f"'{basket_name}' 계좌가 설정에 없습니다"}
     account_key = rebalance_live_strategy_id(basket_name)
     basket_capital = (baskets.get(basket_name) or {}).get("initial_capital")
     mode = (
@@ -75,7 +75,7 @@ def record_basket_deposit(
     if prev is not None:
         boundary = prev.get("created_at") or prev.get("date")
         if boundary is not None and now <= boundary:
-            return {"ok": False, "error": "마지막 스냅샷 이전 시각 — 과거 소급 기록 불가"}
+            return {"ok": False, "error": "마지막 자산 기록보다 앞선 시각으로는 기록할 수 없습니다"}
 
     flow_id = record_cash_flow(
         amount=amount, account_key=account_key, occurred_at=now,
@@ -92,11 +92,11 @@ def record_basket_deposit(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="적립 입금 기록 (paper: 기록=입금, live: 실입금 후 기록)")
+    parser = argparse.ArgumentParser(description="적립금을 기록합니다. 모의투자는 기록하면 바로 입금되고, 실계좌는 실제로 입금한 뒤에 기록합니다.")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--basket", type=str, help="바스켓 이름 (계정 키 자동 해석)")
-    group.add_argument("--account-key", type=str, help="계정 키 직접 지정")
-    parser.add_argument("--amount", type=float, required=True, help="입금액(원, 양수)")
+    group.add_argument("--basket", type=str, help="계좌 이름 (예: kr_pocket)")
+    group.add_argument("--account-key", type=str, help="계좌 키를 직접 적을 때")
+    parser.add_argument("--amount", type=float, required=True, help="입금액(원)")
     parser.add_argument("--note", type=str, default="", help="메모 (예: 7월 적립)")
     args = parser.parse_args()
 
@@ -117,14 +117,14 @@ def main() -> int:
                 "입금 기록 완료 (id={}): {} +{:,.0f}원 — 누적 입금 {:,.0f}원",
                 result["flow_id"], result["account_key"], args.amount, result["deposits_total"],
             )
-        logger.info("다음 리밸런싱 사이클이 새 현금을 목표 비중대로 흡수합니다 (회전 상한 내).")
+        logger.info("다음 자동매매 때 목표 비중에 맞춰 삽니다. 하루 매매 한도가 있어 며칠에 나눠 살 수도 있습니다.")
         return 0
 
     # --account-key 직접 지정 경로 (바스켓 문맥 없음 — 원금 표기 생략)
     import math
 
     if not math.isfinite(args.amount) or args.amount <= 0:
-        logger.error("입금액은 유한한 양수여야 합니다: {}", args.amount)
+        logger.error("금액을 다시 확인하세요: {}", args.amount)
         return 1
 
     from database.models import init_database
@@ -166,7 +166,7 @@ def main() -> int:
         "입금 기록 완료 (id={}): {} +{:,.0f}원 — 누적 입금 {:,.0f}원",
         flow_id, account_key, args.amount, deposits,
     )
-    logger.info("다음 리밸런싱 사이클이 새 현금을 목표 비중대로 흡수합니다 (회전 상한 내).")
+    logger.info("다음 자동매매 때 목표 비중에 맞춰 삽니다. 하루 매매 한도가 있어 며칠에 나눠 살 수도 있습니다.")
     return 0
 
 

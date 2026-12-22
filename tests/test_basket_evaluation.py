@@ -49,17 +49,17 @@ def test_insufficient_days_is_wait_with_progress():
 
 
 def test_wait_still_surfaces_integrity_issues():
-    """기간 전이라도 커버리지 붕괴·실패주문은 이슈로 보여준다(판정은 WAIT 유지)."""
+    """기간을 채우기 전에도 기록 누락과 실패 주문은 알린다(판정은 WAIT 그대로)."""
     out = _eval(trading_days_total=10, snapshot_days=5, pending_failed_orders=2)
     assert out["verdict"] == "WAIT"
-    assert any("제때 남긴 스냅샷" in i for i in out["issues"])
+    assert any("제때 남긴 기록" in i for i in out["issues"])
     assert any("실패 주문" in i for i in out["issues"])
 
 
 def test_low_snapshot_coverage_fails_after_period():
     out = _eval(snapshot_days=50)  # 50/60 = 83% < 95%
     assert out["verdict"] == "FAIL_REVIEW"
-    assert any("제때 남긴 스냅샷" in i for i in out["issues"])
+    assert any("제때 남긴 기록" in i for i in out["issues"])
 
 
 def test_pending_failed_orders_fail_after_period():
@@ -71,7 +71,7 @@ def test_excessive_cost_drag_fails_after_period():
     # 60일에 1% 누적 → 연환산 4.2% > 1%
     out = _eval(total_costs=100_000.0)
     assert out["verdict"] == "FAIL_REVIEW"
-    assert any("드래그" in i for i in out["issues"])
+    assert any("거래 비용" in i for i in out["issues"])
 
 
 def test_market_underperformance_is_not_a_failure():
@@ -84,7 +84,7 @@ def test_report_formatting_contains_verdict_and_criteria():
     out = _eval(trading_days_total=1, snapshot_days=1)
     text = format_evaluation_report(out, basket_name="kr_diversified_hold")
     assert "WAIT" in text and "kr_diversified_hold" in text
-    assert "합격 기준이 아님" in text  # 베타 전략 명시
+    assert "합격 기준이 아닙니다" in text  # 시장 수익을 따라가는 계좌라는 걸 적는다
 
 
 class TestCollectorAttribution:

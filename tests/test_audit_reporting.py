@@ -70,13 +70,13 @@ def test_weekly_summary_requires_complete_records_before_reporting_no_issues():
                 missing_days=0, cycle_errors=0)
     clean = build_weekly_summary(**base)
     restored = build_weekly_summary(**base, reconstructed_days=1)
-    ev = {f["name"]: f["value"] for f in restored["fields"]}["🛠 주간 이벤트"]
-    assert "기록된 운영 이상 없음" in {f["name"]: f["value"] for f in clean["fields"]}["🛠 주간 이벤트"]
-    assert "기록된 운영 이상 없음" not in ev and "나중에 채운 기록 1일" in ev
+    ev = {f["name"]: f["value"] for f in restored["fields"]}["🛠 이번 주 운영"]
+    assert "(이상 없음)" in {f["name"]: f["value"] for f in clean["fields"]}["🛠 이번 주 운영"]
+    assert "이상 없음" not in ev and "나중에 채운 기록 1일" in ev
     unknown = build_weekly_summary(**{**base, "eval_result": {"verdict": "WAIT", "metrics": {}}})
-    unknown_events = {f["name"]: f["value"] for f in unknown["fields"]}["🛠 주간 이벤트"]
-    assert "주문 거부 기록 미확인" in unknown_events
-    assert "미확인건" not in unknown_events and "기록된 운영 이상 없음" not in unknown_events
+    unknown_events = {f["name"]: f["value"] for f in unknown["fields"]}["🛠 이번 주 운영"]
+    assert "주문 거부는 확인 못 함" in unknown_events
+    assert "주문 거부 0건" not in unknown_events and "이상 없음" not in unknown_events
 
 
 def test_regime_note_is_shown():
@@ -86,7 +86,7 @@ def test_regime_note_is_shown():
               "down": {"days": 2, "capture": 0.4, "bench_pct": -2.0, "mine_pct": -0.8}}
     out = build_weekly_summary(basket_name="t", eval_result={"verdict": "WAIT", "metrics": {}},
                                regime=regime, regime_note="근사 — 지수 시가 기준")
-    val = {f["name"]: f["value"] for f in out["fields"]}["🌗 국면 분해"]
+    val = {f["name"]: f["value"] for f in out["fields"]}["🌗 오른 날·내린 날"]
     assert "근사" in val
 
 
@@ -104,9 +104,9 @@ def test_daily_card_renders_risk_field(monkeypatch):
     sent = {}
     n = Notifier.__new__(Notifier)
     monkeypatch.setattr(n, "send_embed", lambda title, desc, **kw: sent.update(kw), raising=False)
-    n.send_daily_report({"total_value": 1, "risk": "연변동성 10.0% · 샤프(금리 0% 기준) +0.50"})
+    n.send_daily_report({"total_value": 1, "risk": "변동성 연 10.0% · 샤프(금리 0% 기준) +0.50"})
     names = [f["name"] for f in sent["fields"]]
-    assert "📉 리스크" in names
+    assert "📉 변동성·손실" in names
 
 
 def test_deploy_cost_estimate_exempts_etf_sell_tax():

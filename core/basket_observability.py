@@ -11,10 +11,10 @@ def snapshot_entry_status(snapshot, basket, risk_params):
     result = {
         "status": "RECHECK_REQUIRED", "allowed": None, "reasons": [],
         "basis": "latest_snapshot", "measured_at": None,
-        "note": "주문 직전 가격·잔고·거래 시간과 전체 한도를 다시 확인합니다.",
+        "note": "주문하기 직전에 가격, 잔고, 거래 시간, 한도를 다시 확인합니다.",
     }
     if not snapshot:
-        result["note"] = "평가 기록 없음 — 주문 가능 여부 미확인"
+        result["note"] = "평가 기록이 없어 매수할 수 있는지 알 수 없습니다"
         return result
     result["measured_at"] = str(snapshot.get("created_at") or snapshot.get("date") or "")
     # An explicit basket drawdown rule owns both MDD and daily-loss policy.
@@ -34,9 +34,9 @@ def snapshot_entry_status(snapshot, basket, risk_params):
                 if not math.isfinite(value) or not math.isfinite(limit):
                     raise ValueError("nonfinite")
                 if limit > 0 and loss >= limit:
-                    result["reasons"].append(f"최근 평가 기준 {label} {loss:.2f}% ≥ 한도 {limit:.2f}%")
+                    result["reasons"].append(f"{label} {loss:.2f}%로 한도 {limit:.2f}%를 넘음")
             except (TypeError, ValueError):
-                result["note"] = "손실 한도 자료 미확인 — 주문 직전 재검사 필요"
+                result["note"] = "손실 한도를 확인하지 못했습니다. 주문 직전에 다시 확인합니다"
     if result["reasons"]:
         result.update(status="BLOCKED", allowed=False)
     return result
@@ -45,19 +45,19 @@ def snapshot_entry_status(snapshot, basket, risk_params):
 def allocation_diagnostics(total, cash, positions, targets, defensive_symbol=None, tolerance=0.08):
     """positions contain measured market values, never acquisition-cost weights."""
     if not math.isfinite(float(total or 0)) or total <= 0:
-        return {"status": "UNKNOWN", "assets": [], "issues": ["시장가격 평가 자료 없음"]}
+        return {"status": "UNKNOWN", "assets": [], "issues": ["평가 기록 없음"]}
     try:
         measured = {p["symbol"]: float(p["quantity"]) * float(p["price"]) for p in positions}
     except (TypeError, ValueError, KeyError):
-        return {"status": "UNKNOWN", "assets": [], "issues": ["종목별 시장가격 미확인"]}
+        return {"status": "UNKNOWN", "assets": [], "issues": ["종목별 현재가를 확인하지 못함"]}
     if not all(math.isfinite(v) and v >= 0 for v in measured.values()):
-        return {"status": "UNKNOWN", "assets": [], "issues": ["종목별 평가금액 확인 필요"]}
+        return {"status": "UNKNOWN", "assets": [], "issues": ["종목별 평가금액이 이상함"]}
     if abs(sum(measured.values()) + cash - total) > max(1.0, total * 1e-6):
-        return {"status": "UNKNOWN", "assets": [], "issues": ["종목별 평가금액과 총평가액 불일치"]}
+        return {"status": "UNKNOWN", "assets": [], "issues": ["종목별 평가금액 합계가 총자산과 다름"]}
     assets = []
     groups = [("equity", "주식", [s for s in set(measured) | set(targets) if s != defensive_symbol])]
     if defensive_symbol:
-        groups.append(("defensive", "CD·방어 자산", [defensive_symbol]))
+        groups.append(("defensive", "CD금리 ETF", [defensive_symbol]))
     for key, label, symbols in groups:
         actual = sum(measured.get(s, 0) for s in symbols) / total
         target = sum(targets.get(s, 0) for s in symbols)
@@ -116,7 +116,7 @@ def monthly_contribution_status(plan, flows, track_start, today):
         if due and shortfall:
             result["status"] = "ATTENTION"
             result["missing_amount"] += shortfall
-            result["issues"].append(f"{key} 적립 기록 {paid.get(key, 0):,.0f}/{amount:,.0f}원 — {shortfall:,.0f}원 확인 필요")
+            result["issues"].append(f"{month.year}년 {month.month}월 적립금 {shortfall:,.0f}원이 기록에 없습니다")
         month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
     return result
 
@@ -166,7 +166,7 @@ def read_basket_diagnostics(basket, account_key, risk_params, mode="paper", toda
     closes = [v for v in valuations if v["kind"] == "close"]
     return {
         "entry_status": snapshot_entry_status(snap, basket, risk_params),
-        "allocation": context.get("allocation") or {"status": "UNKNOWN", "assets": [], "issues": ["종목별 시장가격 측정 기록 대기"]},
+        "allocation": context.get("allocation") or {"status": "UNKNOWN", "assets": [], "issues": ["아직 종목별 가격 기록 없음"]},
         "plan_diagnostics": context.get("plan_diagnostics") or [],
         "measurement": {"kind": (latest_measurement or {}).get("kind", "unverified"),
                         "measured_at": str(snap["created_at"]) if snap else None,

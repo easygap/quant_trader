@@ -860,9 +860,9 @@ class Scheduler:
                     self._market_regime_scale * 100, new_scale * 100,
                 )
                 self.discord.send_message(
-                    f"⚠️ **장중 시장 국면 악화** 감지\n"
-                    f"포지션 스케일: {self._market_regime_scale*100:.0f}% → {new_scale*100:.0f}%\n"
-                    f"신규 매수 축소 적용. 기존 포지션 검토 권장.",
+                    f"⚠️ 장중에 시장이 더 나빠졌습니다.\n"
+                    f"새로 사는 금액을 평소의 {self._market_regime_scale*100:.0f}%에서 {new_scale*100:.0f}%로 줄입니다.\n"
+                    f"들고 있는 종목도 확인하세요.",
                 )
             self._market_regime_scale = new_scale
         except Exception as e:

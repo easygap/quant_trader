@@ -344,7 +344,7 @@ def test_coverage_gate_uses_measured_days_not_reconstructed():
     assert r["snapshot_coverage"] == pytest.approx(1.0)   # 표시용 전체 커버리지는 그대로
     assert r["measured_coverage"] == pytest.approx(0.9)
     assert r["verdict"] == "FAIL_REVIEW"
-    assert any("제때 남긴 스냅샷" in i and "나중에 채운 6일 제외" in i for i in r["issues"])
+    assert any("제때 남긴 기록" in i and "나중에 채운 6일 제외" in i for i in r["issues"])
 
 
 def test_coverage_gate_passes_with_few_reconstructed_days():

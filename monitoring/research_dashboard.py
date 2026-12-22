@@ -25,13 +25,33 @@ def get_research_desk_json() -> dict:
         market = read_market_research()
     except Exception:
         logger.warning("시장 관찰 자료 읽기 실패")
-        market = {"status": "unavailable", "issues": ["저장 자료를 읽을 수 없습니다."]}
+        market = {"status": "unavailable", "issues": ["저장해 둔 시세를 읽지 못했습니다."]}
     try:
         evidence = read_evidence_journal()
     except Exception:
         logger.warning("투자 가설 자료 읽기 실패")
-        evidence = {"status": "ATTENTION", "entries": [], "issues": ["투자 가설 기록을 읽을 수 없습니다."]}
+        evidence = {"status": "ATTENTION", "entries": [], "issues": ["투자 아이디어 메모를 읽지 못했습니다."]}
     return {"research_only": True, "market": market, "evidence": evidence}
+
+
+def get_market_json() -> dict:
+    """오늘의 시장과 할 일. 저장된 데이터와 DB만 읽고, 하나가 고장 나도 다른 하나는 보여 준다."""
+    from core.market_board import read_market_board
+    from core.operations_desk import read_desk
+    from monitoring.web_dashboard import _active_ledger_mode
+
+    try:
+        market = read_market_board()
+        market.pop("etf_sizes", None)
+    except Exception:
+        logger.warning("오늘의 시장 자료 읽기 실패")
+        market = {"status": "unavailable", "issues": ["저장해 둔 시장 데이터를 읽지 못했습니다"]}
+    try:
+        desk = read_desk(_active_ledger_mode())
+    except Exception:
+        logger.opt(exception=True).warning("할 일 목록 읽기 실패")
+        desk = {"status": "unavailable", "todos": [], "accounts": []}
+    return {"research_only": True, "market": market, "desk": desk}
 
 
 async def run_research_refresh() -> None:
@@ -94,18 +114,22 @@ async def handle_research(_request):
     return web.json_response(await asyncio.to_thread(get_research_desk_json))
 
 
+async def handle_market(_request):
+    return web.json_response(await asyncio.to_thread(get_market_json))
+
+
 async def handle_refresh(request):
     from monitoring.web_dashboard import _is_local_origin
 
     if not _is_local_origin(request) or request.headers.get("X-Requested-With") != "quant-dashboard":
-        return web.json_response({"error": "이 컴퓨터의 대시보드에서 갱신해 주세요."}, status=403)
+        return web.json_response({"error": "이 컴퓨터에서 연 화면에서만 새로 받을 수 있습니다."}, status=403)
     try:
         return web.json_response(await request.app[REFRESH_KEY].refresh())
     except asyncio.TimeoutError:
-        return web.json_response({"error": "자료 수집 시간이 초과되었습니다. 이전 자료의 기준일을 확인해 주세요."}, status=504)
+        return web.json_response({"error": "시간이 너무 걸려 멈췄습니다. 지금 보이는 시세의 날짜를 확인해 주세요."}, status=504)
     except Exception:
         logger.warning("시장 관찰 자료 갱신 실패")
-        return web.json_response({"error": "자료를 갱신하지 못했습니다. 잠시 후 다시 시도해 주세요."}, status=503)
+        return web.json_response({"error": "시세를 받지 못했습니다. 잠시 후 다시 시도해 주세요."}, status=503)
 
 
 def register_research_routes(app):
@@ -114,4 +138,5 @@ def register_research_routes(app):
         await application[REFRESH_KEY].close()
     app.on_cleanup.append(close_research)
     app.router.add_get("/api/research", handle_research)
+    app.router.add_get("/api/market", handle_market)
     app.router.add_post("/api/research/refresh", handle_refresh)

@@ -122,18 +122,18 @@ def summarize_basket_deployment(
     next_steps: list[str] = []
     if not prices or len(prices) < len(holdings):
         next_steps.append(
-            "가격 조회 일부 실패 — 거래일/데이터 소스를 확인하거나 과거 거래일로 점검하세요."
+            "일부 종목 가격을 받지 못했습니다. 휴장일인지 확인하거나 --as-of로 지난 거래일을 지정하세요."
         )
     if not enabled:
         next_steps.append(
-            f"config/baskets.yaml의 '{basket_name}' enabled를 true로 바꿔야 실행됩니다 "
-            "(paper로 며칠 dry-run 관찰 후 권장)."
+            f"config/baskets.yaml에서 '{basket_name}'의 enabled를 true로 바꿔야 실행됩니다. "
+            "며칠은 --dry-run으로 계획만 지켜보는 게 좋습니다."
         )
     next_steps.append(
-        f"paper 검증: main.py --mode rebalance --basket {basket_name} --dry-run"
+        f"주문 계획 보기: python main.py --mode rebalance --basket {basket_name} --dry-run"
     )
     next_steps.append(
-        "live 승격: 바스켓 live gate(basket_rebalance:<name>) + ENABLE_LIVE_TRADING=true + --confirm-live"
+        "실전 전환: 모의투자 평가를 통과한 뒤 ENABLE_LIVE_TRADING=true로 바꾸고 --confirm-live를 붙여 실행"
     )
 
     # ready = 가격 확보 + 비중합 정상(주문 계획 산출 가능). 활성화는 운영자 결정이므로 별도 표기.

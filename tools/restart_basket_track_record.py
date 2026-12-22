@@ -26,13 +26,13 @@ from loguru import logger  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="바스켓 paper 트랙레코드 재시작(아카이브 이전)")
-    parser.add_argument("--basket", required=True, help="대상 바스켓 이름")
+    parser = argparse.ArgumentParser(description="모의투자 기록을 새로 시작합니다. 지금까지의 기록은 지우지 않고 따로 보관합니다.")
+    parser.add_argument("--basket", required=True, help="계좌 이름")
     parser.add_argument("--archive-suffix", default=None,
-                        help="아카이브 suffix (기본: archived-<오늘>). --undo 시 필수")
+                        help="보관할 이름 뒤에 붙일 말 (기본: archived-<오늘>). --undo를 쓸 때는 꼭 적어야 합니다")
     parser.add_argument("--undo", action="store_true",
-                        help="아카이브 키의 기록을 원래 키로 되돌린다")
-    parser.add_argument("--apply", action="store_true", help="실제 적용 (미지정 시 dry-run)")
+                        help="보관한 기록을 원래대로 되돌립니다")
+    parser.add_argument("--apply", action="store_true", help="실제로 바꿉니다. 빼면 무엇이 바뀌는지만 보여 줍니다")
     args = parser.parse_args()
 
     from core.basket_rebalancer import rebalance_live_strategy_id
@@ -53,7 +53,7 @@ def main() -> int:
 
     if args.undo:
         if not args.archive_suffix:
-            logger.error("--undo에는 --archive-suffix가 필요합니다 (적용 시 출력된 값)")
+            logger.error("--undo를 쓰려면 --archive-suffix도 적어야 합니다 (보관할 때 나온 값)")
             return 1
         src_key, dst_key = archive_key, live_key
     else:

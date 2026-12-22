@@ -125,7 +125,7 @@ def symbols_in_reentry_cooldown(
             (executed_at + timedelta(days=days)).strftime("%Y-%m-%d")
             if executed_at else "?"
         )
-        blocked[symbol] = f"{days}일 재진입 차단 (~{until}) — 직전 리스크 청산"
+        blocked[symbol] = f"손절한 뒤 {days}일이 안 지나 {until}까지 다시 사지 않음"
     return blocked
 
 

@@ -654,21 +654,24 @@ def run_deploy_check(args) -> int:
 
     icon = "✅" if summary["ready_to_validate"] else "⚠️"
     print(f"\n{'=' * 60}")
-    print(f"  {icon}  바스켓 배포 점검: {summary['display_name']} ({basket_name})")
+    print(f"  {icon}  계좌를 켜기 전 점검: {summary['display_name']} ({basket_name})")
     print(f"{'=' * 60}")
-    print(f"  활성화: {'예' if summary['enabled'] else '아니오 (enabled=false)'} | "
-          f"종목 {summary['holdings_count']}개 | 비중합 정상: {summary['weights_sum_ok']}")
-    print(f"  리밸런싱: {summary['rebalance_trigger']} (드리프트 {summary['drift_threshold_pct']}%p, "
-          f"회전상한 {summary['max_turnover_ratio_pct']}%)")
+    print(f"  상태: {'켜짐' if summary['enabled'] else '꺼짐 (enabled: false)'} | "
+          f"종목 {summary['holdings_count']}개 | 목표 비중 합계 {'100%' if summary['weights_sum_ok'] else '100% 아님, 확인 필요'}")
+    trigger = {"drift": "비중이 벌어졌을 때", "weekly": "매주", "monthly": "매달"}.get(
+        summary["rebalance_trigger"], summary["rebalance_trigger"])
+    print(f"  리밸런싱: {trigger} (비중 차이 {summary['drift_threshold_pct']}%p부터, "
+          f"한 번에 총자산의 {summary['max_turnover_ratio_pct']}%까지)")
     c = summary["costs"]
     print(f"\n  계획 주문: {c['order_count']}건 | 총 거래액 {c['total_trade_amount']:,.0f}원")
     print(f"  예상 비용: 수수료 {c['est_commission']:,.0f} + 세금 {c['est_tax']:,.0f} = "
           f"{c['est_total_cost']:,.0f}원 ({c['cost_bps_of_trade']}bp)")
     if summary["turnover_pct_of_portfolio"] is not None:
-        print(f"  포트폴리오 대비 회전율: {summary['turnover_pct_of_portfolio']}%")
+        print(f"  총자산 대비 거래액: {summary['turnover_pct_of_portfolio']}%")
     for p in summary["plan"][:10]:
-        print(f"    {p['action']:4} {p['symbol']} {p['quantity']}주 @ {p['price']:,.0f} = {p['amount']:,.0f}원")
-    print("\n  다음 절차:")
+        side = "매수" if p["action"] == "BUY" else "매도"
+        print(f"    {side} {p['symbol']} {p['quantity']}주 × {p['price']:,.0f}원 = {p['amount']:,.0f}원")
+    print("\n  다음에 할 일:")
     for i, s in enumerate(summary["next_steps"], 1):
         print(f"    {i}. {s}")
     print()
@@ -712,6 +715,17 @@ def _basket_session_open(config, now):
     return TradingHours(config).can_place_order(now)["allowed"]
 
 
+def _account_title(name: str) -> str:
+    """알림에 쓰는 계좌 이름. 설정에 없으면 키를 그대로 쓴다."""
+    from config.config_loader import load_yaml
+    try:
+        baskets = (load_yaml(str(Path(__file__).resolve().parent / "config" / "baskets.yaml")) or {}).get("baskets") or {}
+        return str((baskets.get(name) or {}).get("name") or name)
+    except Exception as exc:
+        logger.debug("계좌 이름 조회 실패({}): {}", name, exc)
+        return name
+
+
 def _run_rebalance_impl(args):
     """바스켓 포트폴리오 리밸런싱 모드."""
     from datetime import datetime
@@ -752,14 +766,14 @@ def _run_rebalance_impl(args):
         for issue in isolation_issues:
             logger.error("🚫 바스켓 계좌 격리 실패: {}", issue)
         notifier.send_message(
-            "바스켓 리밸런싱 중단 — 계좌 격리 실패:\n" + "\n".join(isolation_issues)
+            "계좌 설정이 겹쳐서 리밸런싱을 멈췄습니다.\n" + "\n".join(isolation_issues)
         )
         return
 
     if mode == "live" and not dry_run:
         _require_live_operator_confirmation(
             args,
-            action_label="실전 바스켓 리밸런싱",
+            action_label="실전 리밸런싱",
             example=(
                 "python main.py --mode rebalance "
                 f"--basket {basket_name or '<enabled-basket>'} --confirm-live"
@@ -798,8 +812,10 @@ def _run_rebalance_impl(args):
     kst_now = _now_kst().replace(tzinfo=None)
     market_closed_today = _market_closed_today(config, kst_now)
     holiday_skip = not dry_run and (market_closed_today or not _basket_session_open(config, kst_now))
+    from core.krx_session import krx_session_hours
     from core.trading_hours import TradingHours
-    pre_open = not market_closed_today and kst_now.time() < TradingHours(config).market_open
+    pre_open = not market_closed_today and kst_now < krx_session_hours(
+        kst_now, regular_open=TradingHours(config).market_open).open_at
     if holiday_skip:
         logger.info(
             "현재({})는 정규장 밖 — 리스크 청산·리밸런싱 체결 보류", kst_now,
@@ -811,6 +827,7 @@ def _run_rebalance_impl(args):
         )
 
     for name in basket_names:
+        title = _account_title(name)
         try:
             live_strategy_name = _rebalance_live_strategy_id(name)
             # 계정·귀속 키는 paper/live 공통(basket_rebalance:<name>) — 트랙레코드를
@@ -828,7 +845,7 @@ def _run_rebalance_impl(args):
                     if finalized:
                         logger.info("바스켓 '{}' 종가 평가 추가: {}", name, finalized)
                 except Exception as close_exc:
-                    record_event_once_per_day("CLOSE_VALUATION_FAILED", f"바스켓 '{name}' 종가 평가 실패: {close_exc}",
+                    record_event_once_per_day("CLOSE_VALUATION_FAILED", f"{title}: 종가 평가 실패({close_exc})",
                                               strategy=live_strategy_name, mode=mode)
 
             if mode == "live" and not dry_run:
@@ -842,7 +859,7 @@ def _run_rebalance_impl(args):
                     # CYCLE_END가 안 남는다 — 중도 사망 breadcrumb을 여기서 명시로 남긴다.
                     record_cycle_event(
                         "CYCLE_ERROR",
-                        f"바스켓 '{name}' live 동기화 실패로 사이클 중단: {msg}",
+                        f"{title}: 증권사 잔고를 맞추지 못해 자동매매를 멈췄습니다: {msg}",
                         severity="error", strategy=live_strategy_name, mode=mode,
                     )
                     sys.exit(1)
@@ -879,8 +896,8 @@ def _run_rebalance_impl(args):
                     )
                     if filled:
                         msg = (
-                            f"바스켓 '{name}' 결측 스냅샷 {len(filled)}일 복원: "
-                            + ", ".join(str(f["date"]) for f in filled[:5])
+                            f"{title}: 빠져 있던 자산 기록 {len(filled)}일을 채웠습니다("
+                            + ", ".join(str(f["date"]) for f in filled[:5]) + ")."
                         )
                         logger.warning(msg)
                         record_cycle_event(
@@ -893,7 +910,7 @@ def _run_rebalance_impl(args):
                     logger.warning("바스켓 '{}' 결측 보충 실패: {}", name, bf_exc)
                     record_event_once_per_day(
                         "SNAPSHOT_BACKFILL_FAILED",
-                        f"바스켓 '{name}' 결측 스냅샷 보충 실패: {bf_exc}",
+                        f"{title}: 빠진 자산 기록을 채우지 못했습니다({bf_exc})",
                         severity="warning", strategy=live_strategy_name, mode=mode,
                     )
 
@@ -947,9 +964,9 @@ def _run_rebalance_impl(args):
                     live_confirmed=live_rebalance_confirmed,
                 )
                 exit_summary = (
-                    f"🛡️ 바스켓 '{name}' 리스크 청산 {'(DRY RUN) ' if dry_run else ''}"
-                    f"{exit_result['executed']}건 실행 / {exit_result['failed']}건 실패: "
-                    + "; ".join(o.reason for o in exit_orders[:3])
+                    f"🛡️ {title}: 손절 등 위험 관리 매도 {'(DRY RUN) ' if dry_run else ''}"
+                    f"{exit_result['executed']}건 체결, {exit_result['failed']}건 실패\n"
+                    + "\n".join(o.reason for o in exit_orders[:3])
                 )
                 logger.warning(exit_summary)
                 if not dry_run:
@@ -971,7 +988,7 @@ def _run_rebalance_impl(args):
                 )
                 record_cycle_event(
                     "REBALANCE_SKIPPED_DAILY_LIMIT",
-                    f"바스켓 '{name}' 당일 재실행 — 매매 생략(1일 1매매 패스)",
+                    f"{title}: 오늘은 이미 매매해서 다시 사고팔지 않음",
                     strategy=live_strategy_name, mode=mode,
                 )
             else:
@@ -990,8 +1007,8 @@ def _run_rebalance_impl(args):
                         )
                         executed = True
                         summary = (
-                            f"바스켓 '{name}' 리밸런싱 {'(DRY RUN) ' if dry_run else ''}"
-                            f"완료: 실행 {result['executed']}건, 스킵 {result['skipped']}건, "
+                            f"{title} 리밸런싱 {'(DRY RUN) ' if dry_run else ''}"
+                            f"완료: 체결 {result['executed']}건, 건너뜀 {result['skipped']}건, "
                             f"실패 {result['failed']}건"
                         )
                         logger.info(summary)
@@ -1005,8 +1022,8 @@ def _run_rebalance_impl(args):
                         ]
                         if error_details and not dry_run:
                             err_msg = (
-                                f"🚨 바스켓 '{name}' 주문 실행 예외 {len(error_details)}건 "
-                                f"— 원장 정합성 확인 필요: "
+                                f"🚨 {title}: 주문 중 오류 {len(error_details)}건. "
+                                f"매매 기록과 잔고가 맞는지 확인하세요: "
                                 + "; ".join(
                                     str(d.get("reason", ""))[:80]
                                     for d in error_details[:3]
@@ -1028,13 +1045,13 @@ def _run_rebalance_impl(args):
                     if snapshot_saved:
                         cycle_snapshots_saved += 1
                         record_cycle_event(
-                            "SNAPSHOT_SAVED", f"바스켓 '{name}' NAV 스냅샷 저장",
+                            "SNAPSHOT_SAVED", f"{title}: 자산 기록 저장",
                             strategy=live_strategy_name, mode=mode,
                         )
                     else:
                         record_cycle_event(
                             "SNAPSHOT_SKIPPED",
-                            f"바스켓 '{name}' NAV 스냅샷 스킵 — 가격 미확보 등",
+                            f"{title}: 자산 기록을 남기지 못함(가격 조회 실패 등)",
                             severity="warning", strategy=live_strategy_name, mode=mode,
                         )
                     # 스냅샷 귀속(_nav_attribution_date)이 KST 기준이므로 결측 판정의
@@ -1052,7 +1069,7 @@ def _run_rebalance_impl(args):
                         live_strategy_name, gaps, mode=mode,
                     )
                     if gaps:
-                        alert = format_gap_alert(name, gaps, today=now)
+                        alert = format_gap_alert(title, gaps, today=now)
                         today_missing = now.date() in gaps
                         # 오늘 결측은 즉시 조치(critical), 과거 결측 재알림은 경고 수준
                         # — 복구 불가한 과거 결측을 매일 critical로 울리는 피로 방지.
@@ -1120,7 +1137,7 @@ def _run_rebalance_impl(args):
                         "mdd": summary_data.get("mdd", 0),
                         "position_count": summary_data.get("position_count", 0),
                         "total_trades": (result.get("executed", 0) if executed else 0),
-                        "strategy_diagnosis": f"바스켓 {name} · paper 트랙레코드 일일 사이클",
+                        "account": title,
                     }
                     # 적립식 계정이면 누적 원금(초기+입금)을 함께 표기 — 평가액과 원금을
                     # 분리해야 '내가 넣은 돈 대비 얼마'가 한눈에 보인다.
@@ -1175,17 +1192,26 @@ def _run_rebalance_impl(args):
                             )
                     except Exception as e:
                         logger.warning("바스켓 '{}' 리스크 지표 생략: {}", name, e)
+                    try:
+                        from core.operations_desk import daily_lines, read_desk
+
+                        report_card["desk"] = "\n".join(daily_lines(
+                            read_desk(ledger_mode, today=kst_now.date()), live_strategy_name,
+                            general=name == basket_names[0],
+                        ))[:1000]
+                    except Exception as e:
+                        logger.warning("바스켓 '{}' 확인할 일 생략: {}", name, e)
                     notifier.send_daily_report(report_card)
                 except Exception as e:
                     logger.warning("바스켓 '{}' 일일 리포트 발송 실패: {}", name, e)
 
         except Exception as e:
             logger.error("바스켓 '{}' 리밸런싱 실패: {}", name, e)
-            notifier.send_message(f"바스켓 '{name}' 리밸런싱 오류: {e}")
+            notifier.send_message(f"{title} 리밸런싱 중 오류가 났습니다: {e}")
             if not dry_run:
                 # 사이클이 이 바스켓에서 죽었음을 남긴다 — 결측 원인 추적의 핵심.
                 record_cycle_event(
-                    "CYCLE_ERROR", f"바스켓 '{name}' 리밸런싱 실패: {e}",
+                    "CYCLE_ERROR", f"{title} 리밸런싱 실패: {e}",
                     severity="error", strategy=_rebalance_live_strategy_id(name), mode=mode,
                 )
 
@@ -2154,7 +2180,7 @@ def run_health_check() -> int:
                 first_snap = row[0] if row else None
                 from core.basket_observability import monthly_contribution_status
                 plan_state = monthly_contribution_status(plan, flows, first_snap, date.today())
-                contribution_notes.extend(f"바스켓 '{name}' {note}" for note in plan_state["issues"])
+                contribution_notes.extend(f"{_account_title(name)}: {note}" for note in plan_state["issues"])
         except Exception as plan_exc:
             logger.warning("적립 계획 점검 실패: {}", plan_exc)
 
@@ -2164,10 +2190,10 @@ def run_health_check() -> int:
         for name in enabled_baskets:
             try:
                 diag = read_basket_diagnostics(baskets_cfg.get(name) or {}, rebalance_live_strategy_id(name), config.risk_params)
-                data_notes.extend(f"바스켓 '{name}' {note}" for note in diag["entry_status"]["reasons"])
-                data_notes.extend(f"바스켓 '{name}' {note}" for note in diag["allocation"]["issues"])
+                data_notes.extend(f"{_account_title(name)}: 신규 매수가 막혀 있음, {note}" for note in diag["entry_status"]["reasons"])
+                data_notes.extend(f"{_account_title(name)}: {note}" for note in diag["allocation"]["issues"])
             except Exception as diag_exc:
-                data_notes.append(f"바스켓 '{name}' 자산별 배분·진입 상태 확인 실패: {diag_exc}")
+                data_notes.append(f"{_account_title(name)}: 자산 비중을 확인하지 못했습니다({diag_exc})")
         try:
             from core.risk_overlays import load_overlay_state, parse_overlay_config
 
@@ -2180,8 +2206,8 @@ def run_health_check() -> int:
                 if issues:
                     more = f" 외 {len(issues) - 1}건" if len(issues) > 1 else ""
                     data_notes.append(
-                        f"바스켓 '{name}' 위험 관리에 쓸 자료 문제({state.get('evaluated_at', '?')}): "
-                        f"{issues[0]}{more}"
+                        f"{_account_title(name)}: 비중 판단에 쓸 데이터 문제, {issues[0]}{more} "
+                        f"({state.get('evaluated_at', '?')} 확인)"
                     )
         except Exception as ov_exc:
             logger.warning("위험 관리 입력 점검 실패: {}", ov_exc)
@@ -2228,7 +2254,7 @@ def run_health_check() -> int:
             from database.models import check_schema_drift
 
             for issue in check_schema_drift():
-                data_notes.append(f"DB 구조가 코드와 다름: {issue}")
+                data_notes.append(f"DB 구조가 코드와 다릅니다: {issue}")
         except Exception as sc_exc:
             logger.warning("스키마 대조 실패: {}", sc_exc)
 
@@ -2348,6 +2374,9 @@ def _fetch_symbol_closes(symbol: str, start, end) -> dict:
         df = fdr.DataReader(str(symbol), s.isoformat(), e.isoformat())
         if df is None or df.empty or "Close" not in df.columns:
             return {}
+        from core.regular_session import to_regular_session
+
+        df, _ = to_regular_session(str(symbol), df)
         return {idx.date(): float(v) for idx, v in df["Close"].items() if v is not None and float(v) > 0}
     except Exception as exc:
         logger.warning("정책 기준 종가 조회 실패 {}: {}", symbol, exc)
@@ -2386,8 +2415,12 @@ def _fetch_benchmark_closes(start, end) -> dict:
 
 
 def _build_market_board_lines(now) -> list[str]:
-    """KODEX 200 약 1년 반 종가 + 시장 관찰 레이더 최신 자료로 국면판 문구를 만든다."""
+    """저장해 둔 '오늘의 시장' 요약. 없거나 오래됐으면 KODEX 200 종가로 추세와 위기 단계만 계산한다."""
     from datetime import timedelta
+    from core.market_board import read_market_board, summary_lines
+    saved = read_market_board()
+    if saved.get("status") in ("ready", "partial"):
+        return summary_lines(saved)
     from core.market_regime_board import build_regime_board, format_regime_board
     from core.market_research import read_market_research
 
@@ -2443,7 +2476,7 @@ def _build_stress_lines(basket_name: str, account_key: str, cash: float, now) ->
     )
     lines = format_stress(report)
     if overlays_on:
-        lines.append("※ 위험 관리 규칙이 켜진 바스켓이라 충격 뒤 되돌림 매수는 규칙 상태를 따른다")
+        lines.append("※ 추세와 낙폭에 따라 비중을 줄이는 계좌라, 급락 뒤에 다시 살지는 그때 규칙이 정합니다")
     return lines
 
 
@@ -2458,7 +2491,7 @@ def run_weekly_report() -> int:
     from zoneinfo import ZoneInfo
     from core.notifier import Notifier
     from core.basket_evaluation import collect_basket_paper_evaluation
-    from core.weekly_report import build_weekly_summary
+    from core.weekly_report import build_weekly_opening, build_weekly_summary
     from core.cycle_observability import detect_snapshot_gaps_for_account
     from core.basket_rebalancer import BasketRebalancer, rebalance_live_strategy_id
     from database.models import get_session, PortfolioSnapshot, OperationEvent, init_database
@@ -2476,12 +2509,24 @@ def run_weekly_report() -> int:
         logger.warning("enabled 바스켓 없음 — 주간 리포트 생략")
         return 0
 
-    # 시장 국면판은 바스켓과 무관하므로 한 번만 만든다(참고용, 주문과 무관).
-    market_lines = None
+    # 시장 요약과 할 일은 계좌와 무관하므로 맨 앞에 한 번만 보낸다(참고용, 주문과 무관).
+    market_lines, desk_fields = None, None
     try:
         market_lines = _build_market_board_lines(now_kst)
     except Exception as board_exc:
-        logger.warning("시장 국면판 생략: {}", board_exc)
+        logger.warning("주간 보고의 시장 요약 생략: {}", board_exc)
+    try:
+        from core.operations_desk import read_desk, weekly_fields
+        desk_fields = weekly_fields(read_desk("paper", today=now_kst.date()))
+    except Exception as desk_exc:
+        logger.warning("주간 보고의 할 일 생략: {}", desk_exc)
+    opening = build_weekly_opening(market_lines, desk_fields)
+    if opening:
+        logger.info("\n{}", opening["text"])
+        try:
+            notifier.send_embed(opening["title"], "", fields=opening["fields"])
+        except Exception as e:
+            logger.debug("주간 보고 첫 장 발송 실패(무시): {}", e)
 
     for name in names:
         try:
@@ -2576,7 +2621,7 @@ def run_weekly_report() -> int:
                 close_rows = get_portfolio_valuations(key, "paper", kind="close")
                 by_day = {v["date"][:10]: v for v in close_rows}
                 close_points = [(datetime.fromisoformat(day), 1 + v["cumulative_return"] / 100) for day, v in sorted(by_day.items())]
-                regime_note = "비교 가능한 종가 평가 2일 이상 필요 — 장중 기록은 종가와 비교하지 않음"
+                regime_note = "종가 기록이 2일은 있어야 비교할 수 있습니다"
                 if len(close_points) >= 2:
                     closes = _fetch_benchmark_closes(
                         close_points[0][0], close_points[-1][0],
@@ -2588,15 +2633,15 @@ def run_weekly_report() -> int:
                         ]
                         if pairs:
                             regime = split_by_regime(pairs)
-                            regime_note = "별도 종가 평가 · KS11 종가 기준"
+                            regime_note = "종가 기준, 지수는 코스피"
                             last_bench = max(closes)
                             last_nav = _d(close_points[-1][0])
                             if last_bench < last_nav:
-                                regime_note += f", 지수 자료 {last_bench}까지만 반영"
+                                regime_note += f"({last_bench}까지)"
                         else:
-                            regime_note = "종가 평가와 같은 날짜의 KS11 자료 부족"
+                            regime_note = "같은 날짜의 코스피 종가가 부족해 비교하지 못했습니다"
                     else:
-                        regime_note = "KS11 종가 자료 없음 — 비교 보류"
+                        regime_note = "코스피 종가를 받지 못해 비교하지 못했습니다"
                 # 정책 기준(같은 주식 비중의 지수 포트폴리오) 대비 일간 초과 수익의 변동 —
                 # 추적오차·정보비율. 기관이 운용 성과를 보는 기본 숫자다.
                 weights = ((eval_result or {}).get("metrics") or {}).get("policy_weights") or {}
@@ -2626,12 +2671,12 @@ def run_weekly_report() -> int:
                 logger.warning("충격 시나리오 생략: {}", stress_exc)
 
             summary = build_weekly_summary(
-                basket_name=basket_name, eval_result=eval_result,
+                basket_name=_account_title(basket_name), eval_result=eval_result,
                 week_nav_change_pct=week_change,
                 missing_days=missing_days, cycle_errors=cycle_errors,
                 regime=regime, risk=risk,
                 reconstructed_days=reconstructed_days, regime_note=regime_note,
-                stress_lines=stress_lines, market_lines=market_lines,
+                stress_lines=stress_lines,
             )
             logger.info("\n{}", summary["text"])
             try:
@@ -2657,49 +2702,49 @@ def _build_cli_guide(args) -> str:
         "  📖 QUANT TRADER 실행 가이드",
         "=" * 60,
         "",
-        "  인자 없이 실행하면 이 가이드가 표시됩니다(매매·백테스트 미실행).",
-        "  실제 동작은 아래처럼 --mode 를 명시하세요.",
+        "  아무 옵션 없이 실행하면 이 안내만 나옵니다. 매매나 백테스트는 하지 않습니다.",
+        "  무엇을 할지는 아래처럼 --mode 로 정하세요.",
         "",
         "  [분석·검증]",
         f"  python main.py --mode backtest --strategy {strategy} --symbol {symbol}",
-        "      과거 데이터로 단일 종목 전략 백테스트 (strict-lookahead 기본).",
+        "      종목 하나로 전략 백테스트 (미래 데이터를 못 보게 막음).",
         f"  python main.py --mode validate --strategy {strategy} --validation-years 5",
-        "      3~5년·in/out-of-sample·벤치마크 대비 전략 유효성 검증.",
+        "      3~5년 구간을 나눠 벤치마크보다 나은지 검증.",
         f"  python main.py --mode portfolio_backtest --strategy {strategy} --symbols 005930,000660,035720",
-        "      멀티 종목 포트폴리오 백테스트.",
+        "      여러 종목을 묶어 백테스트.",
         "  python main.py --mode backtest_momentum_top --top-n 5 --market-filter",
-        "      모멘텀 상위 동일비중 포트폴리오 백테스트.",
+        "      모멘텀 상위 종목을 같은 비중으로 담아 백테스트.",
         f"  python main.py --mode optimize --strategy {strategy} --include-weights",
-        "      파라미터 최적화 (OOS 게이트, 오버피팅 주의).",
+        "      설정값 최적화 (따로 남긴 구간으로 확인, 과최적화 주의).",
         f"  python main.py --mode compare --strategy {strategy} --start 2025-01-01 --end 2025-03-18",
-        "      모의투자 vs 백테스트 비교 + 실전 전환 준비 평가.",
+        "      모의투자와 백테스트 결과 비교, 실전으로 넘어가도 되는지 평가.",
         "",
         "  [모의·운영]",
         f"  python main.py --mode paper --strategy {strategy}",
-        "      워치리스트 1회 순회 모의매매 (DB 기록만, 실주문 없음).",
+        "      관심 종목을 한 번 돌며 모의매매 (실제 주문 없이 DB에만 기록).",
         f"  python main.py --mode schedule --strategy {strategy}",
-        "      모의 스케줄 무한 루프 (서버 상시 구동).",
+        "      모의투자를 계속 켜 두기 (서버용).",
         "  python main.py --mode rebalance --basket <이름> --dry-run",
-        "      바스켓 목표 비중 리밸런싱 계획 출력.",
+        "      목표 비중에 맞추려면 무엇을 사고팔아야 하는지 보기.",
         "  python main.py --mode dashboard",
-        "      실시간 웹 대시보드 (기본 http://127.0.0.1:8080).",
+        "      계좌 화면 열기 (기본 http://127.0.0.1:8080).",
         "  python main.py --mode health",
-        "      전 전략 운영 헬스·blocker 점검 (배치율 미달·스냅샷 끊김 포함).",
+        "      운영 상태 점검 (주식 비중 부족, 빠진 기록까지).",
         "  python main.py --mode deploy_check --basket <이름>",
-        "      바스켓 배포 점검 (계획 주문·예상 비용·활성화 절차).",
+        "      계좌를 켜기 전 점검 (주문 계획, 예상 비용, 켜는 방법).",
         "  python main.py --mode weekly_report",
-        "      주간 요약 디스코드 발송 (성과·귀속 분해·진행률·주간 이벤트).",
+        "      주간 요약을 디스코드로 보내기 (수익률, 차이가 난 이유, 검증 진행, 이번 주 운영).",
         "",
-        "  [실전 — 신중히]",
+        "  [실전 투자]",
         f"  python main.py --mode live --strategy {strategy} --confirm-live",
-        "      실전 매매 (ENABLE_LIVE_TRADING=true + hard gate 필요).",
+        "      실제 돈으로 매매 (ENABLE_LIVE_TRADING=true, 안전 조건을 모두 통과해야 실행).",
         "  python main.py --mode liquidate --confirm-live",
-        "      긴급 전 종목 매도.",
+        "      보유 종목을 전부 긴급 매도.",
         "",
         "  [유지보수]",
-        "  python main.py --update-holidays      휴장일 파일 자동 갱신",
-        "  python main.py --mode guide            이 가이드 다시 보기",
-        "  python main.py --help                  전체 옵션 도움말",
+        "  python main.py --update-holidays      휴장일 파일 새로 받기",
+        "  python main.py --mode guide            이 안내 다시 보기",
+        "  python main.py --help                  전체 옵션 보기",
         "",
         "=" * 60,
     ]
@@ -2709,63 +2754,62 @@ def _build_cli_guide(args) -> str:
 def main():
     """메인 진입점"""
     parser = argparse.ArgumentParser(
-        description="퀀트 트레이더 - 자동 주식 매매 시스템",
+        description="국내 주식·ETF 자동매매. 옵션 없이 실행하면 자주 쓰는 명령만 보여 줍니다.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 예시:
   python main.py --mode backtest --strategy scoring --symbol 005930
   python main.py --mode backtest --strategy mean_reversion --symbol 000660 --start 2023-01-01
   python main.py --mode backtest --strategy scoring --symbol 005930
-  python main.py --mode backtest --strategy scoring --symbol 005930 --allow-lookahead  # 위험: 미래 데이터 혼입 허용
+  python main.py --mode backtest --strategy scoring --symbol 005930 --allow-lookahead  # 위험: 미래 데이터가 섞임
   python main.py --mode validate --strategy scoring --symbol 005930 --validation-years 5
   python main.py --mode paper --strategy scoring
-  python main.py --mode schedule --strategy scoring  # 모의 스케줄 무한 루프 (서버 상시 구동)
+  python main.py --mode schedule --strategy scoring  # 모의투자를 계속 켜 두기 (서버용)
   python main.py --mode live --strategy scoring --confirm-live  # 실전 (ENABLE_LIVE_TRADING=true 필요)
-  python main.py --mode liquidate --confirm-live  # 긴급 전 종목 매도 (live 설정에서는 ENABLE_LIVE_TRADING=true 필요)
-  python main.py --mode compare --start 2025-01-01 --end 2025-03-18 --strategy scoring  # 모의투자 vs 백테스트 비교
-  python main.py --update-holidays  # 휴장일 파일(pykrx+fallback) 자동 갱신
-  python main.py --mode optimize --strategy scoring  # 임계값만 Grid Search (오버피팅 주의)
-  python main.py --mode optimize --strategy scoring --include-weights  # 가중치+임계값 동시 최적화 (OOS 샤프≥1.0 게이트)
-  python main.py --mode optimize --strategy scoring --include-weights --auto-correlation  # 상관분석+비활성화+최적화 원스텝
-  python main.py --mode optimize --strategy scoring --include-weights --disable-weights w_rsi,w_ma  # 수동으로 RSI·MA 제외
-  python main.py --mode optimize --strategy scoring --optimizer bayesian  # Bayesian 최적화 (scikit-optimize)
-  python main.py --mode dashboard  # 실시간 웹 대시보드 (기본 http://127.0.0.1:8080)
+  python main.py --mode liquidate --confirm-live  # 보유 종목 전부 긴급 매도 (실전 설정이면 ENABLE_LIVE_TRADING=true 필요)
+  python main.py --mode compare --start 2025-01-01 --end 2025-03-18 --strategy scoring  # 모의투자와 백테스트 비교
+  python main.py --update-holidays  # 휴장일 파일 새로 받기
+  python main.py --mode optimize --strategy scoring  # 매수·매도 기준값 찾기 (과최적화 주의)
+  python main.py --mode optimize --strategy scoring --include-weights  # 가중치까지 같이 찾기 (검증 구간 샤프 1.0 이상만 채택)
+  python main.py --mode optimize --strategy scoring --include-weights --auto-correlation  # 서로 겹치는 지표를 빼고 찾기
+  python main.py --mode optimize --strategy scoring --include-weights --disable-weights w_rsi,w_ma  # RSI와 이동평균은 빼고 찾기
+  python main.py --mode optimize --strategy scoring --optimizer bayesian  # 베이지안 방식으로 찾기 (scikit-optimize 필요)
+  python main.py --mode dashboard  # 계좌 화면 열기 (기본 http://127.0.0.1:8080)
         """,
     )
 
     parser.add_argument(
         "--optimizer", type=str, default="grid", choices=["grid", "bayesian"],
-        help="[optimize 모드] grid 또는 bayesian (bayesian 시 pip install scikit-optimize)",
+        help="[optimize] 찾는 방식. bayesian은 scikit-optimize를 설치해야 합니다",
     )
     parser.add_argument(
         "--optimize-metric", type=str, default="sharpe_ratio",
-        help="[optimize 모드] 최대화할 지표 (sharpe_ratio, total_return, calmar_ratio 등)",
+        help="[optimize] 기준 지표 (sharpe_ratio, total_return, calmar_ratio 등). 이 값이 가장 높은 조합을 고릅니다",
     )
     parser.add_argument(
         "--train-ratio", type=float, default=0.7,
-        help="[optimize 모드] 학습 구간 비율 (0~1). 나머지는 OOS 검증용",
+        help="[optimize] 값을 찾는 데 쓸 기간 비율(0~1). 나머지 기간으로 검증합니다",
     )
     parser.add_argument(
         "--optimize-calls", type=int, default=30,
-        help="[optimize 모드, bayesian] 목적 함수 호출 횟수",
+        help="[optimize, bayesian] 시도 횟수",
     )
     parser.add_argument(
         "--include-weights", action="store_true",
-        help="[optimize 모드, scoring] 스코어링 가중치(weights)도 탐색 (대칭 Grid + OOS 샤프 게이트)",
+        help="[optimize, scoring] 지표별 가중치도 같이 찾습니다. 검증 구간 샤프가 기준을 넘어야 채택합니다",
     )
     parser.add_argument(
         "--disable-weights", type=str, default="",
-        help="[optimize 모드, --include-weights] 탐색에서 0으로 고정할 가중치 키 (쉼표 구분, 예: w_rsi,w_ma)",
+        help="[optimize, --include-weights] 0으로 고정할 가중치 (쉼표로 구분, 예: w_rsi,w_ma)",
     )
     parser.add_argument(
         "--auto-correlation", action="store_true",
-        help="[optimize 모드, --include-weights] 최적화 전 상관 분석 자동 실행, 고상관 지표 자동 비활성화 후 최적화. "
-        "check_correlation + optimize를 한 번에 수행.",
+        help="[optimize, --include-weights] 지표끼리 얼마나 겹치는지 먼저 보고, 많이 겹치면 빼고 찾습니다",
     )
     parser.add_argument(
         "--update-holidays",
         action="store_true",
-        help="config/holidays.yaml을 pykrx(또는 fallback)로 자동 갱신 후 종료",
+        help="휴장일 파일(config/holidays.yaml)을 새로 받고 끝냅니다",
     )
     parser.add_argument(
         "--mode", type=str, default="backtest",
@@ -2789,7 +2833,10 @@ def main():
             "weekly_report",
             "guide",
         ],
-        help="실행 모드. backtest_momentum_top: 모멘텀 상위 동일비중 멀티종목. portfolio_backtest: 멀티종목 포트폴리오 백테스트. paper: 워치리스트 1회. schedule: 모의 스케줄 무한 루프(상시 서버). rebalance: 바스켓 리밸런싱. health: 운영 통합 헬스 점검(전 전략 runtime + blockers). deploy_check: 바스켓 배포 점검(계획·비용·활성화 절차). weekly_report: 주간 요약 디스코드 발송(성과·귀속 분해·진행률·이벤트).",
+        help="무엇을 할지. backtest: 종목 하나 백테스트. backtest_momentum_top: 최근 많이 오른 종목을 같은 비중으로 사는 백테스트. "
+        "portfolio_backtest: 여러 종목 백테스트. paper: 관심 종목 모의매매 한 번. schedule: 모의투자를 계속 켜 두기. "
+        "rebalance: 계좌를 목표 비중에 맞추기. health: 운영 상태 점검. deploy_check: 계좌를 켜기 전 점검. "
+        "weekly_report: 주간 요약을 디스코드로 보내기.",
     )
     from strategies import get_strategy_names
     parser.add_argument(
@@ -2811,125 +2858,125 @@ def main():
     )
     parser.add_argument(
         "--allow-lookahead", action="store_true",
-        help="[위험] Look-Ahead Bias 방지(strict-lookahead)를 해제합니다. 기본값은 strict-lookahead=True이며, 이 옵션 사용 시에만 해제됩니다. 수익률 과대평가·실전 손실 위험.",
+        help="[위험] 미래 데이터가 섞이지 않게 막는 장치를 끕니다. 백테스트 수익률이 실제보다 좋게 나옵니다.",
     )
     parser.add_argument(
         "--confirm-live", action="store_true",
-        help="실전 모드 진입 시 필수. 미지정 시 live 모드 진입 거부.",
+        help="실제 돈으로 매매할 때 꼭 붙여야 합니다. 없으면 실행하지 않습니다.",
     )
     parser.add_argument(
         "--liquidate-live",
         action="store_true",
         help=(
-            "[liquidate 모드] 실계좌 청산 대상을 명시. "
-            "ENABLE_LIVE_TRADING=true 및 --confirm-live도 함께 필요"
+            "[liquidate] 실계좌 종목을 매도할 때 붙입니다. "
+            "ENABLE_LIVE_TRADING=true와 --confirm-live도 필요합니다"
         ),
     )
     # --force-live 제거됨 (감사 C-1 대응): hard gate는 우회 불가
     parser.add_argument(
         "--output-dir", type=str, default="reports",
-        help="백테스트 리포트 저장 디렉토리 (기본: reports)",
+        help="백테스트 결과를 저장할 폴더 (기본: reports)",
     )
     parser.add_argument(
         "--benchmark-symbol", type=str, default="KS11",
-        help="전략 검증 벤치마크 종목/지수 코드 (기본: KS11, 코스피 지수)",
+        help="비교할 지수나 종목 코드 (기본: KS11, 코스피)",
     )
     parser.add_argument(
         "--validation-years", type=int, default=5,
-        help="전략 검증 시 조회 연수. 최소 3년 권장, 기본 5년 (오버피팅 방지·통계적 신뢰)",
+        help="[validate] 몇 년 치로 검증할지 (기본 5년, 3년 이상 권장)",
     )
     parser.add_argument(
         "--split-ratio", type=float, default=0.7,
-        help="전략 검증 시 in-sample 비율 (기본: 0.7). out-of-sample과 분리해 오버피팅 검증",
+        help="[validate] 전략을 맞추는 데 쓸 기간 비율 (기본 0.7). 나머지 기간에서도 통하는지 봅니다",
     )
     parser.add_argument(
         "--min-sharpe", type=float, default=1.0,
-        help="전략 검증 통과 기준: 샤프 비율 최소값 (기본: 1.0). 미달 시 실전 투입 비권장",
+        help="[validate] 통과 기준 샤프 (기본 1.0). 못 넘으면 실전에 쓰지 않는 게 좋습니다",
     )
     parser.add_argument(
         "--max-mdd", type=float, default=-20.0,
-        help="전략 검증 최대 허용 MDD(%%, 음수값, 기본: -20)",
+        help="[validate] 허용하는 최대 낙폭(%%, 음수로 입력, 기본 -20)",
     )
     parser.add_argument(
         "--walk-forward", action="store_true",
-        help="[validate 모드] 슬라이딩 윈도우 워크포워드 검증 (train 2년→test 1년, 1년 스텝 반복). 미지정 시 1회 train/test 분할",
+        help="[validate] 2년으로 맞추고 다음 1년으로 확인하기를 1년씩 밀어 가며 되풀이합니다. 빼면 한 번만 나눠 봅니다",
     )
     parser.add_argument(
         "--no-benchmark-top50", action="store_true",
-        help="[validate 모드] 코스피 상위 50종목 동일비중 벤치마크 비활성화 (기본: 사용)",
+        help="[validate] 코스피 시총 상위 50종목을 같은 비중으로 샀을 때와의 비교를 뺍니다",
     )
     parser.add_argument(
         "--compare-symbol", type=str, default=None,
-        help="[compare 모드] 백테스트 대상 종목. 미지정 시 기간 내 모의투자 거래 최다 종목 사용",
+        help="[compare] 비교할 종목. 빼면 그 기간에 모의매매가 가장 많았던 종목을 씁니다",
     )
     parser.add_argument(
         "--dashboard-port", type=int, default=None,
-        help="[dashboard 모드] 웹 대시보드 포트 (기본: config dashboard.port 또는 8080)",
+        help="[dashboard] 포트 (기본: 설정 파일의 dashboard.port, 없으면 8080)",
     )
     parser.add_argument(
         "--dashboard-host", default=None,
-        help="[dashboard 모드] 웹 대시보드 바인드 주소 (기본: config dashboard.host 또는 127.0.0.1)",
+        help="[dashboard] 접속을 받을 주소 (기본: 설정 파일의 dashboard.host, 없으면 127.0.0.1)",
     )
     parser.add_argument(
         "--correlation-threshold", type=float, default=0.7,
-        help="[check_correlation 모드] 고상관 판단 기준 (기본: 0.7). 이 값 이상이면 제거/가중치 축소 권고",
+        help="[check_correlation] 이만큼 넘게 겹치는 지표는 빼거나 가중치를 줄이라고 알려 줍니다 (기본 0.7)",
     )
     parser.add_argument(
         "--ensemble-correlation-threshold", type=float, default=0.6,
-        help="[check_ensemble_correlation 모드] 앙상블 신호 고상관 기준 (기본: 0.6). 이 값 이상이면 conservative 또는 전략 재구성 권고",
+        help="[check_ensemble_correlation] 이만큼 넘게 겹치는 전략은 구성을 바꾸라고 알려 줍니다 (기본 0.6)",
     )
     parser.add_argument(
         "--basket", type=str, default=None,
-        help="[rebalance 모드] 리밸런싱 대상 바스켓 이름 (미지정 시 enabled=true인 모든 바스켓)",
+        help="[rebalance] 계좌 이름 (예: kr_pocket). 빼면 켜져 있는 계좌를 모두 실행합니다",
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="[rebalance 모드] 실제 주문 없이 계획만 출력",
+        help="[rebalance] 주문하지 않고 계획만 보여 줍니다",
     )
     parser.add_argument(
         "--force-rebalance", action="store_true",
-        help="[rebalance 모드] 1일 1매매 패스 가드 우회 — 같은 날 이미 체결이 있어도 매매 재실행 (운영자 명시 결정)",
+        help="[rebalance] 오늘 이미 매매했어도 다시 실행합니다. 꼭 필요할 때만 쓰세요",
     )
     parser.add_argument(
         "--as-of", type=str, default=None,
-        help="[deploy_check 모드] 가격 기준일(YYYY-MM-DD). 미지정 시 오늘",
+        help="[deploy_check] 어느 날 가격으로 볼지 (YYYY-MM-DD, 기본은 오늘)",
     )
     parser.add_argument(
         "--json", action="store_true",
-        help="[deploy_check 모드] 결과를 JSON으로 출력",
+        help="[deploy_check] 결과를 JSON으로 출력합니다",
     )
     parser.add_argument(
         "--rebalance-days", type=int, default=20,
-        help="[backtest_momentum_top] 거래일 기준 리밸런싱 간격 (기본 20)",
+        help="[backtest_momentum_top] 며칠마다 종목을 바꿀지 (거래일 기준, 기본 20)",
     )
     parser.add_argument(
         "--initial-capital", type=float, default=None,
-        help="[backtest_momentum_top] 초기 자본(원). 미지정 시 risk_params.initial_capital",
+        help="[backtest_momentum_top] 시작 금액(원). 빼면 설정 파일 값을 씁니다",
     )
     parser.add_argument(
         "--top-n", type=int, default=None,
-        help="[backtest_momentum_top] 모멘텀 상위 보유 종목 수(미지정 시 config watchlist.top_n)",
+        help="[backtest_momentum_top] 몇 종목을 살지. 빼면 설정 파일의 watchlist.top_n을 씁니다",
     )
     parser.add_argument(
         "--market-filter",
         action="store_true",
-        help="[backtest_momentum_top] KS11 20거래일 수익률 국면 필터(≤-5%% 신규매수 금지, ≤-10%% 전량 현금)",
+        help="[backtest_momentum_top] 코스피가 20거래일 동안 5%% 넘게 빠지면 새로 사지 않고, 10%% 넘게 빠지면 전부 팝니다",
     )
     parser.add_argument(
         "--cash-buffer", type=float, default=0.0,
-        help="[backtest_momentum_top] 항상 현금으로 남길 비율(0~1, 예: 0.3이면 70%%만 주식 매수). 기본 0",
+        help="[backtest_momentum_top] 늘 현금으로 남겨 둘 비율 (0~1, 0.3이면 70%%만 주식). 기본 0",
     )
     parser.add_argument(
         "--portfolio-stop", type=float, default=0.0,
-        help="[backtest_momentum_top] 고점 대비 NAV 하락 시 전량 매도(0~1, 예: 0.15=-15%%). 기본 0=비활성",
+        help="[backtest_momentum_top] 계좌가 고점보다 이만큼 빠지면 전부 팝니다 (0~1, 0.15면 -15%%). 0이면 쓰지 않습니다",
     )
     parser.add_argument(
         "--stop-cooldown", type=int, default=0,
-        help="[backtest_momentum_top] 포트폴리오 손절 후 N거래일 뒤 재진입(0=다음 리밸런스까지 대기). 기본 0",
+        help="[backtest_momentum_top] 전부 판 뒤 며칠 지나 다시 살지 (거래일 기준). 0이면 다음 종목 교체일까지 기다립니다",
     )
     parser.add_argument(
         "--symbols", type=str, default="",
-        help="[portfolio_backtest 모드] 종목 코드 쉼표 구분 (예: 005930,000660,035720,051910,006400)",
+        help="[portfolio_backtest] 종목 코드 (쉼표로 구분, 예: 005930,000660,035720)",
     )
 
     args = parser.parse_args()

@@ -141,7 +141,7 @@ def test_partial_contribution_does_not_reset_missing_month():
     result = monthly_contribution_status({"enabled": True, "amount": 100000, "cadence": "monthly"},
         [(datetime(2026, 8, 26), 100000), (datetime(2026, 9, 30), 10000)], date(2026, 7, 10), date(2026, 10, 13))
     assert result["missing_amount"] == 90000
-    assert "2026-09" in result["issues"][0]
+    assert "2026년 9월 적립금" in result["issues"][0]
     assert not result["months"][-1]["due"]
 
 

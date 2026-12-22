@@ -117,6 +117,9 @@ def historical_mark(symbol: str, day: date, collector: Any = None) -> float | No
         )
         if df is None or df.empty:
             return None
+        from core.regular_session import to_regular_session
+
+        df, _ = to_regular_session(symbol, df)
         stamp = pd.Timestamp(target)
         if stamp not in df.index:
             return None  # 그날 거래 데이터 없음 — 근사 금지(휴장·상폐 등)

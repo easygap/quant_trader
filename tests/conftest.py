@@ -34,7 +34,7 @@ def _isolate_session_path(name, *, prefix, filename=None):
 def pytest_configure(config):
     # Automatic research hooks must never launch real provider collection in tests.
     os.environ.setdefault("QUANT_RESEARCH_AUTOMATION_DISABLED", "true")
-    for name in ("QUANT_RESEARCH_OPERATIONS_DIR", "QUANT_PAPER_VALIDATION_DIR", "QUANT_MARKET_INTELLIGENCE_DIR", "QUANT_DAILY_OBSERVATION_DIR"):
+    for name in ("QUANT_RESEARCH_OPERATIONS_DIR", "QUANT_PAPER_VALIDATION_DIR", "QUANT_MARKET_INTELLIGENCE_DIR", "QUANT_DAILY_OBSERVATION_DIR", "QUANT_MARKET_BOARD_DIR"):
         _isolate_session_path(name, prefix="quant_test_research_")
     # 리스크 오버레이 상태 파일(data/overlay_state/*.json)도 운영 파일이다. 테스트가
     # 운영 바스켓의 '추세 아래/낙폭 발동' 상태를 덮어쓰지 않도록 임시 디렉터리로 격리한다.
@@ -170,3 +170,21 @@ def _isolate_research_ledgers(tmp_path_factory, monkeypatch):
         if hasattr(module, attr):
             monkeypatch.setattr(module, attr, path)
     yield
+
+
+# ---------------------------------------------------------------------------
+# 정규장 봉 확인 요청 차단 (core/regular_session.py)
+#
+# 2026-09-14 이후 날짜가 든 가짜 일봉을 쓰는 테스트가 확인용 시세를 실제로 조회하지 않게 한다.
+# 연속 실패 횟수는 모듈에 남으므로 테스트마다 0으로 되돌린다. 필요한 테스트는 직접 덮어쓴다.
+# ---------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _isolate_regular_session_lookup(monkeypatch):
+    import core.regular_session as regular_session
+
+    def refuse(symbol, day):
+        raise RuntimeError("테스트에서는 정규장 시세를 조회하지 않는다")
+
+    monkeypatch.setattr(regular_session, "fetch_regular_bars", refuse)
+    monkeypatch.setattr(regular_session, "fetch_regular_price", refuse)
+    monkeypatch.setattr(regular_session, "_failures", 0)

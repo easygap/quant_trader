@@ -133,13 +133,13 @@ class TestDecision:
         prev = {"trend_below": True}
         d = compute_decision(cfg, index_closes=[100.0] * 10, prev_state=prev)
         assert d.trend_below is True and d.scale == 0.5
-        assert d.data_issues and "부족" in d.data_issues[0]
+        assert d.data_issues and "200일치에 못 미침" in d.data_issues[0]
 
     def test_describe_is_korean_one_liner(self):
         cfg = parse_overlay_config({"overlays": {"trend_filter": {"enabled": True}}})
         d = compute_decision(cfg, index_closes=_closes(103.0), prev_state=None)
-        assert describe_decision(d).startswith("기본 투자 비중 유지")
-        assert "첫 실행 대기" in describe_decision(None)
+        assert describe_decision(d).startswith("원래 비중을 유지합니다")
+        assert "아직 판단 기록이 없습니다" in describe_decision(None)
 
     def test_minimum_combination_does_not_cut_same_risk_twice(self):
         cfg = parse_overlay_config({"overlays": {"combination": "minimum", "trend_filter": {"enabled": True}, "drawdown_guard": {"enabled": True}}})

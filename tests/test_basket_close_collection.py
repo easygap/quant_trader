@@ -46,6 +46,14 @@ def prices(value=110, wrong_day=None):
                            get_last_source_info=lambda: {"source": "fixture"})
 
 
+def _by_day(table, calls=None):
+    def fetch(symbol, start, end):
+        if calls is not None:
+            calls.append(start)
+        return pd.DataFrame({"date": [start], "close": [table[start]]}) if start in table else pd.DataFrame()
+    return lambda: SimpleNamespace(fetch_korean_stock=fetch, get_last_source_info=lambda: {"source": "fixture"})
+
+
 @pytest.mark.parametrize("hour", [8, 10, 15])
 def test_intraday_only_reads_missing_coverage_without_orm_or_prices(ledger, monkeypatch, hour):
     from config.config_loader import Config
@@ -122,7 +130,8 @@ def test_daily_return_requires_adjacent_krx_closes(ledger, first_day, next_day, 
     from database.repositories import get_portfolio_valuations
     key = "basket_rebalance:test"
     for day, price in [(first_day, 110), (next_day, next_price)]:
-        result = collect_basket_closes(now=datetime.fromisoformat(day + "T17:00"), collector_factory=lambda: prices(price))
+        # 빠진 날의 시세는 끝내 받지 못한 경우다.
+        result = collect_basket_closes(now=datetime.fromisoformat(day + "T17:00"), collector_factory=_by_day({day: price}))
         assert result["rows_saved"] == 1
     close = get_portfolio_valuations(key, day=next_day, kind="close")[0]
     assert close["total_value"] == 499 + 5 * next_price
@@ -142,8 +151,9 @@ def test_daily_return_requires_adjacent_krx_closes(ledger, first_day, next_day, 
 def test_later_recovery_does_not_change_a_legacy_close_return(ledger, linked):
     from database.repositories import append_portfolio_valuation, get_portfolio_valuations
     key = "basket_rebalance:test"
-    for day in (19, 23):
-        assert collect_basket_closes(now=datetime(2026, 11, day, 17), collector_factory=prices)["rows_saved"] == 1
+    for day in (19, 23):                           # 20일 시세는 끝내 받지 못했다
+        source = _by_day({f"2026-11-{day}": 110})
+        assert collect_basket_closes(now=datetime(2026, 11, day, 17), collector_factory=source)["rows_saved"] == 1
     # Reproduce the original source format on this fixture's isolated database.
     with ledger.get_session() as session:
         row = session.query(ledger.PortfolioValuation).order_by(ledger.PortfolioValuation.id.desc()).first()
@@ -365,3 +375,105 @@ def test_unverified_prices_or_ledger_never_make_a_close(ledger, bad):
     result = collect_basket_closes(now=datetime(2026, 10, 13, 16, 30), collector_factory=lambda: provider)
     assert result["status"] == "unavailable" and result["rows_saved"] == 0
     assert get_portfolio_valuations("basket_rebalance:test", kind="close") == []
+
+
+@pytest.mark.parametrize("now", [datetime(2026, 11, 16, 8, 50), datetime(2026, 11, 16, 16, 30)])
+def test_sessions_missed_while_the_computer_was_off_are_recovered_in_order(ledger, now):
+    """11월 12일(목)과 13일(금)에 컴퓨터가 꺼져 있었다. 월요일 실행이 두 날의 종가를 원장으로 되살린다."""
+    from database.repositories import get_portfolio_valuations
+    key = "basket_rebalance:test"
+    assert collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)["rows_saved"] == 1
+    with ledger.get_session() as session:          # 13일 장중에 한 주를 더 샀다. 12일 종가에는 들어가면 안 된다.
+        session.add(ledger.TradeHistory(account_key=key, mode="paper", symbol="005930", action="BUY", price=120, quantity=1,
+                                        total_amount=120, commission=0, tax=0, executed_at=datetime(2026, 11, 13, 10)))
+        session.query(ledger.Position).filter_by(account_key=key).one().quantity = 6
+        session.commit()
+    result = collect_basket_closes(now=now, collector_factory=_by_day({"2026-11-12": 120, "2026-11-13": 130, "2026-11-16": 125}))
+    after_close = now.hour > 15
+    assert result["status"] == ("completed" if after_close else "awaiting_close")
+    assert [(row["day"], row["status"]) for row in result["recovered"]] == [("2026-11-12", "recorded"), ("2026-11-13", "recorded")]
+    assert result["rows_saved"] == (3 if after_close else 2) and result["coverage"]["status"] == "complete"
+    closes = get_portfolio_valuations(key, kind="close")
+    assert [row["date"][:10] for row in closes][:3] == ["2026-11-11", "2026-11-12", "2026-11-13"]
+    assert closes[1]["total_value"] == 499 + 5 * 120 and closes[2]["total_value"] == 499 - 120 + 6 * 130
+    assert closes[1]["context"]["baseline_valuation_id"] == closes[0]["id"] and closes[2]["context"]["baseline_valuation_id"] == closes[1]["id"]
+    assert closes[1]["measured_at"] == "2026-11-12T15:30:00"
+    assert closes[1]["context"]["positions"][0]["observed_at"] == now.isoformat()      # 늦게 적은 사실은 숨기지 않는다
+    assert collect_basket_closes(now=now, collector_factory=_by_day({}))["rows_saved"] == 0
+
+
+def test_recovered_sessions_count_as_forward_evidence(ledger):
+    from config.config_loader import Config
+    import core.paper_validation as validation
+    key, now = "basket_rebalance:test", datetime(2026, 11, 16, 8, 50)
+    collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)
+    collect_basket_closes(now=now, collector_factory=_by_day({"2026-11-12": 120, "2026-11-13": 130}))
+    with ledger.get_session() as session:
+        for row in session.query(ledger.PortfolioValuation):
+            observed = [datetime.fromisoformat(p["observed_at"]) for p in json.loads(row.detail)["positions"]]
+            row.recorded_at = max([row.measured_at] + observed) + timedelta(minutes=1)
+        session.commit()
+    database, issues = validation._read_database(Path(Config.get().database["sqlite_path"]).resolve())
+    by_id, previous = {row["id"]: row for row in database["portfolio_valuations"]}, None
+    closes = sorted(by_id.values(), key=lambda row: row["date"])
+    for row in closes:
+        source = validation._source_close(row, by_id, datetime(2026, 11, 16, 9, tzinfo=validation.KST), initial_capital=1000)
+        end = validation._dt(source["measured_at"])
+        assert not validation._ledger_interval(database, key, previous or end, end, source)[1]
+        previous = end
+    assert len(closes) == 3 and not issues
+
+
+def test_a_missing_price_leaves_the_gap_visible_and_is_retried(ledger):
+    collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)
+    failed = collect_basket_closes(now=datetime(2026, 11, 13, 8, 50), collector_factory=_by_day({}))
+    assert failed["status"] == "previous_close_missing" and failed["rows_saved"] == 0
+    assert failed["recovered"][0]["reason"] == "ValueError"
+    assert collect_basket_closes(now=datetime(2026, 11, 13, 10), collector_factory=_by_day({"2026-11-12": 120}))["status"] == "awaiting_close"
+
+
+def test_a_close_not_confirmed_that_day_waits_until_morning(ledger):
+    """종가 기록은 고칠 수 없다. 저녁 거래가 섞였을 수 있는 값은 당일에 적지 않고 다음 날 확정된 값으로 적는다."""
+    from config.config_loader import Config
+    from database.repositories import append_portfolio_valuation, get_portfolio_valuations
+    key = "basket_rebalance:test"
+
+    def collector(value, confirmed):
+        return SimpleNamespace(**vars(prices(value)), is_regular_close=lambda symbol, day: confirmed)
+
+    evening = collect_basket_closes(now=datetime(2026, 11, 23, 16, 30), collector_factory=lambda: collector(130, False))
+    assert evening["status"] == "unavailable" and evening["rows_saved"] == 0
+    assert evening["baskets"][0]["reason"] == "CloseNotConfirmed"
+    append_portfolio_valuation(account_key=key, mode="paper", day="2026-11-23", measured_at=datetime(2026, 11, 23, 10),
+        total_value=999, cash=499, cumulative_return=0, daily_return=0, mdd=0,
+        context={"valuation_kind": "intraday", "positions": [{"symbol": "005930", "quantity": 5}]})
+    basket = SimpleNamespace(config=Config.get(), account_key=key, data_collector=collector(130, False),
+                             portfolio_mgr=SimpleNamespace(initial_capital=1000), _ledger_mode=lambda: "paper")
+    assert finalize_basket_closes(basket, datetime(2026, 11, 23, 18, 30)) == []
+    assert get_portfolio_valuations(key, kind="close") == []
+    basket.data_collector = collector(110, True)
+    assert finalize_basket_closes(basket, datetime(2026, 11, 24, 8, 30)) == ["2026-11-23"]
+    close = get_portfolio_valuations(key, kind="close")[0]
+    assert close["total_value"] == 499 + 5 * 110 and close["context"]["positions"][0]["regular_close"] is True
+
+
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_the_next_morning_records_with_an_honest_mark(ledger, confirmed):
+    """하루가 지나도 확인할 길이 없으면 빈칸으로 두지 않고, 확인하지 못했다는 표시를 남긴다."""
+    from database.repositories import get_portfolio_valuations
+    collect_basket_closes(now=datetime(2026, 11, 20, 16, 30), collector_factory=prices)
+
+    def morning():
+        return SimpleNamespace(**vars(prices(120)), is_regular_close=lambda symbol, day: confirmed)
+
+    result = collect_basket_closes(now=datetime(2026, 11, 24, 8, 30), collector_factory=morning)
+    assert [(row["day"], row["status"]) for row in result["recovered"]] == [("2026-11-23", "recorded")]
+    close = get_portfolio_valuations("basket_rebalance:test", kind="close")[-1]
+    assert close["context"]["positions"][0]["regular_close"] is confirmed
+
+
+def test_recovery_reaches_back_only_ten_sessions(ledger):
+    calls = []
+    collect_basket_closes(now=datetime(2026, 10, 14, 16, 30), collector_factory=prices)
+    collect_basket_closes(now=datetime(2026, 11, 16, 8, 50), collector_factory=_by_day({}, calls))
+    assert len(calls) == 10 and calls[0] == "2026-11-02" and calls[-1] == "2026-11-13"

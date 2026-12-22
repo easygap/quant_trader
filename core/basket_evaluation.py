@@ -72,13 +72,13 @@ def evaluate_basket_paper_operation(
     measured_coverage = (measured_days / trading_days_total) if trading_days_total > 0 else 0.0
     if trading_days_total > 0 and measured_coverage < min_snapshot_coverage:
         issues.append(
-            f"제때 남긴 스냅샷 {measured_coverage:.0%} < {min_snapshot_coverage:.0%} "
-            f"({measured_days}/{trading_days_total} 영업일"
+            f"제때 남긴 기록이 {measured_coverage:.0%}로 기준 {min_snapshot_coverage:.0%}에 못 미칩니다"
+            f"({trading_days_total}거래일 중 {measured_days}일"
             + (f", 나중에 채운 {reconstructed_days}일 제외" if reconstructed_days else "")
-            + ") — 일일 실행이 빠졌다"
+            + "). 자동 실행이 빠진 날이 있습니다"
         )
     if pending_failed_orders > 0:
-        issues.append(f"미해결 실패 주문 {pending_failed_orders}건 (dead-letter)")
+        issues.append(f"아직 처리하지 못한 실패 주문 {pending_failed_orders}건")
 
     # B. 실행 품질 (연환산은 기간 충족 시점에만 판정 — 초기 매입 비용 왜곡 방지)
     cost_cum = (total_costs / initial_capital) if initial_capital > 0 else 0.0
@@ -89,7 +89,7 @@ def evaluate_basket_paper_operation(
     period_complete = trading_days_total >= min_trading_days
     if period_complete and cost_annualized > max_annual_cost_drag:
         issues.append(
-            f"비용 드래그 연환산 {cost_annualized:.2%} > {max_annual_cost_drag:.2%} — 회전/슬리피지 검토"
+            f"거래 비용이 연 {cost_annualized:.2%}로 기준 {max_annual_cost_drag:.2%}를 넘었습니다. 매매 횟수와 체결 가격을 확인하세요"
         )
 
     if not period_complete:
@@ -130,86 +130,95 @@ def format_evaluation_report(result: dict[str, Any], basket_name: str = "") -> s
     m = result["metrics"]
     lines = [
         "=" * 60,
-        f"  {icon} 바스켓 paper 운영 평가{f' — {basket_name}' if basket_name else ''}",
+        f"  {icon} 모의투자 평가{f': {basket_name}' if basket_name else ''}",
         "=" * 60,
         f"  판정: {result['verdict']}"
         + (
-            f" (진행 {result['progress_days']}/{result['min_trading_days']} 영업일,"
+            f" ({result['progress_days']}/{result['min_trading_days']}거래일,"
             f" {result['progress_pct']:.0%})" if result["verdict"] == "WAIT" else ""
         ),
         f"  운영 기간: {result['operation_start']} ~ {result['today']}",
-        f"  스냅샷 커버리지: {result['snapshot_coverage']:.0%}"
+        f"  자산 기록률: {result['snapshot_coverage']:.0%}"
         + (
             f" (제때 기록 {result['measured_days']}일 {result['measured_coverage']:.0%}"
             f" + 나중에 채운 {result['reconstructed_days']}일)"
             if result.get("reconstructed_days") else ""
         ),
-        f"  비용 드래그: 누적 {result['cost_drag_cum']:.4%} | 연환산 {result['cost_drag_annualized']:.4%}"
+        f"  거래 비용: 누적 {result['cost_drag_cum']:.4%} | 연환산 {result['cost_drag_annualized']:.4%}"
         + (
-            " (기간 미충족 — 초기 매입 일회성 비용이 과장되므로 판정 미적용)"
+            " (첫 매수 비용 때문에 연환산이 부풀려져 기간을 채우기 전에는 판정하지 않음)"
             if result["progress_days"] < result["min_trading_days"] else ""
         ),
     ]
     if m.get("nav_return_pct") is not None:
         bench = (
-            f" | KS11 {m['benchmark_return_pct']:+.2f}%"
+            f" | 코스피 {m['benchmark_return_pct']:+.2f}%"
             if m.get("benchmark_return_pct") is not None else ""
         )
-        lines.append(f"  성과(참고): NAV {m['nav_return_pct']:+.2f}%{bench}")
-        lines.append("    ※ 베타 전략 — '시장을 이겼는가'는 합격 기준이 아님(비용·무결성·추종이 기준)")
+        lines.append(f"  수익률(참고): 계좌 {m['nav_return_pct']:+.2f}%{bench}")
+        lines.append("    ※ 시장을 이겼는지는 합격 기준이 아닙니다. 비용, 기록 누락, 규칙대로 돌았는지를 봅니다")
         # 성과 귀속(있을 때만): 벤치마크 격차를 실행 격차/구성 격차로 분해.
         if m.get("design_return_pct") is not None:
             exe = m.get("execution_gap_pct")
             comp = m.get("composition_gap_pct")
-            lines.append(f"  귀속 분해: 설계 NAV {m['design_return_pct']:+.2f}%")
+            lines.append(f"  차이가 난 이유: 설계대로 샀다면 {m['design_return_pct']:+.2f}%")
             if exe is not None:
-                lines.append(f"    - 실행 격차 {exe:+.2f}%p (통제 가능: 미체결 슬롯·진입 타이밍·비용)")
+                lines.append(f"    - 체결 {exe:+.2f}%p (못 산 종목, 매수 시점, 비용)")
             if comp is not None:
-                lines.append(f"    - 구성 격차 {comp:+.2f}%p (설계 수용: 균등가중 vs 시총지수)")
+                lines.append(f"    - 종목 구성 {comp:+.2f}%p (종목을 고르게 담아서 시가총액 비중인 지수와 생긴 차이)")
         if m.get("policy_return_pct") is not None:
             from core.policy_benchmark import format_attribution, policy_label
             label = policy_label(m.get("policy_weights") or {})
-            lines.append("  정책 기준 대비:")
+            lines.append("  벤치마크 대비:")
             for text in format_attribution(m, policy_label=label, market_label=m.get("market_symbol") or "지수"):
                 lines.append(f"    {text}")
-            lines.append("    ※ 비중=정해 둔 현금·방어 자산이 만든 차이, 종목=같은 비중에서 지수 대신 고른 종목,"
-                         " 실행=주문·1주 단위·비용·거부" + ("·위험 관리 규칙" if m.get("attribution_includes_overlay") else ""))
+            lines.append("    ※ 비중: 현금과 CD금리 ETF를 둬서 생긴 차이, 종목: 지수 대신 고른 종목에서 생긴 차이,"
+                         " 체결: 1주 단위·비용·주문 거부" + ("·비중 축소 규칙" if m.get("attribution_includes_overlay") else "") + "에서 생긴 차이")
     errors = m.get("paper_order_errors")
     if m.get("comparison_basis_note"):
         lines.append("  비교: " + m["comparison_basis_note"])
     close = m.get("close_comparison")
     if close:
         bench = close.get("benchmark_return_pct")
-        lines.append(f"  종가 구간 {close['start']} ~ {close['end']}: NAV {close['nav_return_pct']:+.2f}%" + (f" | KS11 {bench:+.2f}%" if bench is not None else " | KS11 같은 구간 자료 없음"))
+        lines.append(f"  종가 기준 {close['start']} ~ {close['end']}: 계좌 {close['nav_return_pct']:+.2f}%" + (f" | 코스피 {bench:+.2f}%" if bench is not None else " | 같은 기간 코스피 종가 없음"))
     entry = result.get("entry_status") or {}
     if entry:
-        lines.append(f"  최근 평가의 진입 상태: {entry.get('status')} (측정 {entry.get('measured_at') or '없음'})")
+        lines.append(f"  신규 매수 가능 여부: {entry.get('status')} ({entry.get('measured_at') or '시각 없음'} 확인)")
         lines.append(f"    {entry.get('note', '')}")
     rejected = m.get("recent_order_rejections")
-    lines.append(f"  최근 7일 주문 거부 기록: {rejected if rejected is not None else '조회 불가'}건 (동일 일자·원인은 중복 제외)")
+    lines.append(f"  최근 7일 주문 거부: {f'{rejected}건' if rejected is not None else '확인 안 됨'} (같은 날 같은 이유는 한 번만 셈)")
     if errors:
         lines.append(
-            f"  참고: 운영 중 주문·실행 오류 {errors}건 (합격 판단에는 넣지 않음 — 원인 확인 필요)"
+            f"  참고: 주문·실행 오류 {errors}건 (합격 판정에는 넣지 않지만 원인은 확인해야 함)"
         )
     rw = result.get("rules_window")
     if rw:
         lines.append(
-            f"  새 규칙({rw['since']}~): {rw['trading_days']}/{rw['min_trading_days']} 영업일"
+            f"  바뀐 규칙({rw['since']}~): {rw['trading_days']}/{rw['min_trading_days']}거래일"
             f" · 제때 기록 {rw['measured_coverage']:.0%}"
         )
     if m.get("attribution_window"):
         lines.append(
-            f"  귀속 분해 기간: {m['attribution_window'][0]} ~ {m['attribution_window'][1]}"
-            " (지금 설계로 바꾼 뒤)"
+            f"  차이 분석 기간: {m['attribution_window'][0]} ~ {m['attribution_window'][1]}"
+            " (현재 설계로 바꾼 뒤)"
         )
     if result["issues"]:
-        lines.append("  이슈:")
+        lines.append("  확인할 점:")
         for issue in result["issues"]:
             lines.append(f"    - {issue}")
     if result["verdict"] == "PASS_CANDIDATE":
-        lines.append("  다음: 운영자 최종 승인 + live gate(basket_rebalance:<name>) 통과 후 live 전환 가능")
+        lines.append("  다음 단계: 직접 승인하고 실전 전환 점검(basket_rebalance:<name>)을 통과하면 실전으로 바꿀 수 있습니다")
     lines.append("=" * 60)
     return "\n".join(lines)
+
+
+def progress_label(days: int, target: int) -> str:
+    """모의투자 진행 일수. 기준을 넘기면 '134/60일 (223%)' 대신 채웠다고 적는다."""
+    if target <= 0:
+        return f"{days}거래일"
+    if days >= target:
+        return f"{days}거래일 (기준 {target}일 충족)"
+    return f"{days}/{target}거래일 ({days / target:.0%})"
 
 
 def build_daily_report_extras(
@@ -248,10 +257,10 @@ def build_daily_report_extras(
         if nav is not None:
             if bench is not None:
                 extras["benchmark_gap"] = (
-                    f"NAV {nav:+.2f}% vs KS11 {bench:+.2f}% (격차 {nav - bench:+.2f}%p)"
+                    f"계좌 {nav:+.2f}%, 코스피 {bench:+.2f}% (차이 {nav - bench:+.2f}%p)"
                 )
             else:
-                extras["benchmark_gap"] = f"NAV {nav:+.2f}% (KS11 조회 불가)"
+                extras["benchmark_gap"] = f"계좌 {nav:+.2f}% (코스피 조회 실패)"
 
         # 일정 대비 — 진행률·커버리지·잔여 결측 예산
         progress_days = int(eval_result.get("progress_days", 0) or 0)
@@ -259,7 +268,6 @@ def build_daily_report_extras(
         min_days = int(min_days_raw) if min_days_raw not in (None, "") else 60
         snapshot_days = int(eval_result.get("snapshot_days", 0) or 0)
         coverage = float(eval_result.get("snapshot_coverage", 0.0) or 0.0)
-        pct = float(eval_result.get("progress_pct", 0.0) or 0.0)
         # 최종 커버리지 95%를 지키며 앞으로 더 놓쳐도 되는 영업일 수.
         # 허용 결측은 실제 게이트와 같은 기준(운영일수의 5%)이라 기간을 넘겨 운영하면
         # 분모가 늘어난다 — max(min_days, progress_days)로 게이트와 일치시킨다.
@@ -267,18 +275,15 @@ def build_daily_report_extras(
         max_allowed_miss = int(denom_days * 0.05)
         already_missed = max(0, progress_days - snapshot_days)
         budget = max(0, max_allowed_miss - already_missed)
-        # 표시 분모는 목표 기간(min_days) — 기간 진척을 보여준다. 0(무의미 설정)이면
-        # 운영일수로 폴백해 '5/0일' 같은 문자열을 피한다.
-        disp_denom = min_days if min_days > 0 else progress_days
         extras["progress"] = (
-            f"{progress_days}/{disp_denom}일 ({pct:.0%}) · 커버리지 {coverage:.0%} · 결측예산 {budget}일"
+            f"{progress_label(progress_days, min_days)} · 기록률 {coverage:.0%}"
+            + (f" · {budget}일까지 더 빠져도 통과" if budget else " · 더 빠지면 기준 미달")
         )
         # 규칙을 바꾼 트랙은 새 규칙의 날수가 검토 근거다 — 전체 운영 일수 옆에 함께 적는다
         rw = eval_result.get("rules_window")
         if rw and eval_result.get("paper_only"):
-            extras["progress"] += (
-                f" · 새 규칙 {rw.get('trading_days', 0)}/{rw.get('min_trading_days', disp_denom)}일"
-            )
+            done, need = int(rw.get("trading_days", 0) or 0), int(rw.get("min_trading_days", min_days) or 0)
+            extras["progress"] += f" · 규칙을 바꾼 뒤로는 {done}" + (f"/{need}" if done < need else "") + "거래일"
 
         # 실행 품질 — 누적 비용 (연환산은 기간 미충족 시 과장되므로 라벨로 구분)
         cum = eval_result.get("cost_drag_cum")
@@ -294,20 +299,20 @@ def build_daily_report_extras(
         actual = float(deployment.get("deployment_ratio", 0.0) or 0.0)
         design = float(deployment.get("design_fraction", 0.0) or 0.0)
         extras["deployment"] = (
-            f"주식 {actual:.0%} / 설계 {design:.0%} ({(actual - design) * 100:+.1f}%p)"
+            f"{actual:.0%} (목표 {design:.0%}, 차이 {(actual - design) * 100:+.1f}%p)"
         )
         slots = deployment.get("unfilled_slots") or []
         if slots:
             # Discord 필드값 1024자 한도 — 최대 3개만 명시하고 나머지는 요약.
             shown = slots[:3]
             parts = [
-                f"{s.get('symbol')} 1주 {float(s.get('price', 0)):,.0f}원 > 슬롯 "
-                f"{float(s.get('slot_amount', 0)):,.0f}원"
+                f"{s.get('name') or s.get('symbol')} (1주 {float(s.get('price', 0)):,.0f}원, 배정 금액 "
+                f"{float(s.get('slot_amount', 0)):,.0f}원)"
                 for s in shown
             ]
             more = f" 외 {len(slots) - len(shown)}개" if len(slots) > len(shown) else ""
             extras["slot_warning"] = (
-                f"미체결 {len(slots)}개: " + "; ".join(parts) + more + " — 자본 결정 대기(#422)"
+                f"1주 가격이 배정 금액보다 비싸서 못 산 종목 {len(slots)}개: " + ", ".join(parts) + more
             )
 
     return extras

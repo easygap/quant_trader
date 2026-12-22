@@ -1,7 +1,7 @@
-"""시장 국면판 — 추세·위기 단계·주도 업종을 한 장에 모은다. 주문을 만들지 않는다.
+"""추세, 위기 단계, 강세 업종 계산. 참고용이고 주문은 만들지 않는다.
 
-전문 운용자는 매매 규칙과 별도로 '지금 시장이 어떤 상태인가'를 매일 본다. 다만 이 판의
-숫자로 바로 사고팔지는 않는다. 이 프로젝트의 검증 결과와 조사 결론도 같다.
+매매 규칙과 별개로 지금 시장이 어떤 상태인지 보려고 만들었다. 직접 검증해 봐도, 조사한
+자료를 봐도 이 숫자로 바로 사고팔아서 나아진다는 근거는 없었다.
 
 - 추세: 한 가지 이동평균에만 기대면 계산 시점의 운에 크게 흔들린다(Goulding·Harvey·
   Mazzoleni 2023, Newfound). 기간이 다른 신호 6개(50·100·200일 평균, 3·6·12개월 수익률)를
@@ -19,14 +19,14 @@ import math
 import statistics
 from typing import Any, Sequence
 
-TREND_WINDOWS = ((50, "50일 평균"), (100, "100일 평균"), (200, "200일 평균"))
+TREND_WINDOWS = ((50, "50일선"), (100, "100일선"), (200, "200일선"))
 MOMENTUM_WINDOWS = ((63, "3개월"), (126, "6개월"), (252, "12개월"))
 
 LEVEL_GUIDE = {
     0: ("평상", "정해 둔 규칙대로 운용"),
-    1: ("주의", "규칙·비중 변경을 미룬다. 적립과 리밸런싱은 그대로"),
-    2: ("경계", "충격 시나리오와 현금 여력을 확인한다. 규칙 변경 금지"),
-    3: ("위기", "투자 원칙 문서의 위기 대응 목록을 검토한다. 자동 매도는 없다"),
+    1: ("주의", "규칙과 비중은 바꾸지 않고, 적립과 리밸런싱은 그대로"),
+    2: ("경계", "급락 시나리오와 남은 현금 확인, 규칙 변경 금지"),
+    3: ("위기", "투자 원칙서의 위기 대응 목록 확인, 자동 매도 없음"),
 }
 
 
@@ -45,7 +45,7 @@ def trend_votes(closes: Sequence[float]) -> dict[str, Any]:
     up = sum(v["up"] for v in votes)
     total = len(votes)
     if total < 4:
-        label = "판단 보류(자료 부족)"
+        label = "판단 보류(시세 부족)"
     elif up / total >= 5 / 6:
         label = "상승 추세"
     elif up / total <= 1 / 6:
@@ -58,7 +58,7 @@ def trend_votes(closes: Sequence[float]) -> dict[str, Any]:
 def stress_level(closes: Sequence[float]) -> dict[str, Any]:
     """고점 대비 낙폭(1년)과 20일 변동성의 1년 중앙값 대비 배수로 0~3단계."""
     if len(closes) < 60:
-        return {"level": None, "reason": "자료 부족"}
+        return {"level": None, "reason": "시세 부족"}
     window = closes[-252:]
     peak = max(window)
     drawdown = closes[-1] / peak - 1
@@ -89,7 +89,7 @@ def leadership(market_research: dict[str, Any] | None, *, hot_120d_pct: float = 
                hot_volatility_pct: float = 50.0) -> dict[str, Any]:
     """시장 관찰 레이더의 업종 ETF 순위에서 주도 업종·부진 업종·과열 경고를 뽑는다."""
     if not market_research:
-        return {"available": False, "reason": "시장 관찰 자료 없음"}
+        return {"available": False, "reason": "업종 데이터 없음"}
     rows = [r for r in market_research.get("observations", []) if r.get("cohort") == "sector_etfs"]
     ranked = sorted((r for r in rows if r.get("rank") is not None), key=lambda r: r["rank"])
     horizon = str(market_research.get("ranking_horizon", 60))
@@ -123,7 +123,7 @@ def build_regime_board(closes: Sequence[float], *, as_of: str | None = None,
                        index_name: str = "KODEX 200") -> dict[str, Any]:
     closes = [float(c) for c in closes if c and c > 0]
     trend = trend_votes(closes)
-    single = next((v for v in trend["votes"] if v["signal"] == "200일 평균"), None)
+    single = next((v for v in trend["votes"] if v["signal"] == "200일선"), None)
     return {
         "as_of": as_of, "index": index_name, "research_only": True,
         "trend": trend,
@@ -136,10 +136,10 @@ def build_regime_board(closes: Sequence[float], *, as_of: str | None = None,
 def format_regime_board(board: dict[str, Any]) -> list[str]:
     lines = []
     trend = board.get("trend") or {}
-    head = f"{board.get('index')} {board.get('as_of') or ''}: {trend.get('label')} (신호 {trend.get('up')}/{trend.get('total')} 상승)"
+    head = f"{board.get('index')} {board.get('as_of') or ''}: {trend.get('label')} (추세 지표 {trend.get('total')}개 중 {trend.get('up')}개 상승)"
     single = board.get("single_200d_rule")
     if single:
-        head += f" · 200일 평균 {'위' if single['above'] else '아래'} {single['gap_pct']:+.1f}%"
+        head += f" · 200일선 대비 {single['gap_pct']:+.1f}%"
     lines.append(head)
     stress = board.get("stress") or {}
     if stress.get("level") is not None:
@@ -150,20 +150,20 @@ def format_regime_board(board: dict[str, Any]) -> list[str]:
     lead = board.get("leadership") or {}
     if lead.get("available"):
         names = ", ".join(f"{r['name']} {r['excess_pct']:+.1f}%p" for r in lead["leaders"] if r.get("excess_pct") is not None)
-        text = f"주도 업종({lead['as_of']} 기준 {lead['horizon_days']}일, 지수 대비): {names}"
+        text = f"강세 업종({lead['as_of']} 기준 {lead['horizon_days']}일, 지수 대비): {names}"
         if lead.get("above_sma60_pct") is not None:
-            text += f" · 60일 평균 위 업종 {lead['above_sma60_pct']:.0f}%"
+            text += f" · 60일선 위 업종 {lead['above_sma60_pct']:.0f}%"
         if lead.get("status") not in (None, "ready"):
-            text += f" (자료 상태 {lead['status']})"
+            text += f" (데이터 상태 {lead['status']})"
         lines.append(text)
         if lead.get("overheated"):
             lines.append("급등 업종: " + ", ".join(f"{r['name']} 120일 {r['return_120d_pct']:+.0f}%" for r in lead["overheated"])
-                         + " — 급등 뒤 붕괴 위험이 커지는 구간. 따라 사지 않는다")
+                         + " (급락 위험이 커진 구간이라 따라 사지 않음)")
         volatile = sorted(lead.get("volatile") or [], key=lambda r: -r["volatility_20d_pct"])
         if volatile:
             text = "변동성 큰 업종: " + ", ".join(f"{r['name']} {r['volatility_20d_pct']:.0f}%" for r in volatile[:3])
             if len(volatile) > 3:
                 text += f" 외 {len(volatile) - 3}개"
             lines.append(text)
-    lines.append("※ 참고용 — 이 판의 숫자로 주문을 내지 않는다")
+    lines.append("※ 참고용입니다. 이 숫자로 주문을 내지 않습니다")
     return lines

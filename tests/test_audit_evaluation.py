@@ -76,7 +76,7 @@ def test_daily_card_shows_new_rules_progress():
         "rules_window": {"trading_days": 5, "min_trading_days": 60},
         "metrics": {},
     })
-    assert "새 규칙 5/60일" in extras["progress"]
+    assert "규칙을 바꾼 뒤로는 5/60거래일" in extras["progress"]
 
 
 def test_attribution_window_starts_at_design_date():
