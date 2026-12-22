@@ -15,7 +15,7 @@ import json
 import re
 import time as time_module
 import warnings
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -25,6 +25,8 @@ from loguru import logger
 try:
     import FinanceDataReader as fdr
     HAS_FDR = True
+    from core.http_session import reuse_fdr_connections
+    reuse_fdr_connections()
 except ImportError:
     HAS_FDR = False
     logger.warning("FinanceDataReader가 설치되지 않았습니다. pip install FinanceDataReader")
@@ -247,6 +249,12 @@ class DataCollector:
             default=True,
             key="data_source.warn_on_source_mismatch",
         )
+
+        # 저녁 거래가 없는 ETF만 조회할 때는 꺼서 확인 요청을 아낀다(core/regular_session.py).
+        self._regular_session = _coerce_bool_setting(
+            ds_cfg.get("regular_session"), default=True, key="data_source.regular_session",
+        )
+        self._mixed_close_days: dict[str, set] = {}
 
         self._last_source: str | None = None
         self._last_adjusted: bool | None = None
@@ -507,6 +515,7 @@ class DataCollector:
             df = self._try_fdr(symbol, start_date, end_date)
             if df is not None and not df.empty:
                 df, source = self._fill_stale_tail(symbol, df, end_date)
+                df = self._to_regular_session(symbol, df)
                 self._record_source(symbol, source)
                 if not self.quiet_ohlcv_log:
                     self._log_source_usage(symbol, source)
@@ -540,6 +549,26 @@ class DataCollector:
             if not self.quiet_ohlcv_log:
                 self._log_source_usage(symbol, "KIS")
         return df
+
+    def _to_regular_session(self, symbol: str, df: pd.DataFrame) -> pd.DataFrame:
+        """저녁 거래가 섞인 개별 종목 봉을 정규장 봉으로 바꾼다. ETF는 저녁에 거래되지 않아 건너뛴다."""
+        from core.instrument_classes import is_krx_etf_symbol
+
+        self._mixed_close_days.pop(symbol, None)
+        if (not self._regular_session or not re.fullmatch(r"\d{6}", symbol)
+                or not isinstance(df.index, pd.DatetimeIndex)
+                or is_krx_etf_symbol(symbol, getattr(self._config, "risk_params", None))):
+            return df
+        from core.regular_session import to_regular_session
+
+        df, unverified = to_regular_session(symbol, df)
+        if unverified:
+            self._mixed_close_days[symbol] = unverified
+        return df
+
+    def is_regular_close(self, symbol: str, day: str) -> bool:
+        """마지막으로 받은 이 종목의 day 종가를 정규장 종가로 볼 수 있는가."""
+        return date.fromisoformat(str(day)[:10]) not in self._mixed_close_days.get(str(symbol).strip(), set())
 
     def _fill_stale_tail(
         self, symbol: str, df: pd.DataFrame, end_date: str,

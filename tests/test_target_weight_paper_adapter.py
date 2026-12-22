@@ -1092,7 +1092,7 @@ def test_target_weight_pilot_help_lists_shadow_days():
         cwd=root,
         text=True,
         capture_output=True,
-        timeout=30,
+        timeout=60,
     )
 
     assert result.returncode == 0

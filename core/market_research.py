@@ -246,10 +246,10 @@ def build_market_research(config: dict, prices: dict, *, sources=None, generated
             "config_hash": config_hash, "ranking_horizon": int(rank_horizon), "benchmark": benchmark_row,
             "coverage": {"total": len(observations), "ready": ready, "ranked": ranked, "missing": sum(row["status"] == "unavailable" for row in observations)},
             "breadth": breadth, "leaders": leaders, "laggards": laggards, "observations": observations, "lead_changes": lead_changes,
-            "limitations": ["연구 관찰값이며 주문·목표 비중·전략 승인을 변경하지 않습니다.", "당일 봉은 장 마감 후에도 제외하고 이전 거래일까지만 사용합니다.",
-                            "현재 설정한 표본 안의 비교이며 전체 시장의 폭이나 과거 투자 가능 유니버스를 뜻하지 않습니다.",
-                            "상대 수익률은 가격 기준이며 ETF 총수익·배당·세금·체결 비용을 보장하지 않습니다.",
-                            "업종 ETF는 산업 관찰용 대리 변수입니다. 정책·소비·기술 변화의 인과관계를 검증한 신호가 아닙니다."]}
+            "limitations": ["참고용입니다. 주문이나 목표 비중은 바뀌지 않습니다.", "당일 시세는 장이 끝난 뒤에도 넣지 않고 전 거래일까지만 씁니다.",
+                            "여기 등록한 종목끼리만 비교한 값이라 시장 전체와는 다를 수 있습니다.",
+                            "가격만 비교한 수익률입니다. ETF 분배금, 배당, 세금, 매매 비용은 넣지 않았습니다.",
+                            "업종 흐름은 업종 ETF로 대신 봅니다. 왜 올랐는지까지 알려 주지는 않습니다."]}
 
 
 def collect_market_research(config=None, collector=None, now=None, *, previous=None) -> dict:

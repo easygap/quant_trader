@@ -45,22 +45,22 @@ def find_snapshot_gaps(
 
 
 def format_gap_alert(basket_name: str, gaps: list[Any], *, today: Any = None) -> str:
-    """결측 영업일 목록을 운영자 경보 문구로 만든다(순수 함수).
+    """자산 기록이 빠진 날을 알림 문구로 만든다. 오늘이 빠졌으면 다시 실행하라고 적는다.
 
-    당일(today)이 결측 목록에 있으면 '오늘 포함'을 명시해 즉시 조치를 유도한다.
+    날짜는 YYYY-MM-DD로 적어야 한다. unreported_snapshot_gaps가 지난 알림에서 이 날짜를 찾아 중복을 거른다.
     """
     gap_dates = [_as_date(g) for g in gaps]
     today_d = _as_date(today) if today is not None else None
     includes_today = today_d is not None and today_d in gap_dates
     shown = ", ".join(str(g) for g in gap_dates[-5:])  # 최근 5개만 표기
     more = f" 외 {len(gap_dates) - 5}일" if len(gap_dates) > 5 else ""
-    head = f"⚠️ 바스켓 '{basket_name}' NAV 스냅샷 결측 {len(gap_dates)}일"
+    head = f"⚠️ {basket_name}: 자산 기록이 {len(gap_dates)}일 빠졌습니다({shown}{more})."
     tail = (
-        " — 오늘 포함, 사이클 재실행 필요(커버리지 게이트 위험)"
+        " 오늘 기록도 없으니 자동매매를 다시 실행하세요."
         if includes_today
-        else " — 일일 사이클 누락 의심, 재실행 권장"
+        else " 그날 자동매매가 돌았는지 확인하세요."
     )
-    return f"{head}: {shown}{more}{tail}"
+    return head + tail
 
 
 def unreported_snapshot_gaps(

@@ -74,15 +74,22 @@ function dashboard({ now = "2026-10-01T00:15:00+09:00", fetch } = {}) {
       setTimeout,
       clearTimeout,
     },
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
     document: {
       getElementById: element,
       visibilityState: "visible",
       querySelectorAll: () => [],
+      dispatchEvent() {},
     },
     history: { replaceState() {} },
   });
   const exports =
-    "parseDate, fmtLong, fmtDT, calendarAgeDays, rowInstant, buildSeries, monthlyReturns, currentMonthContributionState, renderSignals, refreshCore, refreshSlow, refreshChart, updateChart, renderChartTable, moveHistoryTable, renderDecision, renderEvaluations, holdingsTable, renderBasketTracks, state, chart";
+    "parseDate, fmtLong, fmtDT, calendarAgeDays, rowInstant, buildSeries, monthlyReturns, currentMonthContributionState, renderRiskExplanation, renderSignals, refreshCore, refreshSlow, refreshChart, updateChart, renderChartTable, moveHistoryTable, renderDecision, renderEvaluations, holdingsTable, renderBasketTracks, renderRuntime, state, chart";
   assert.match(source, /\n  main\(\);\s*\}\)\(\);\s*$/);
   vm.runInContext(
     source.replace(/\n  main\(\);/, `\n  globalThis.dashboard = {${exports}};`),
@@ -355,11 +362,11 @@ test("검증 결과를 처음 불러오는 동안에는 실패 안내를 띄우�
   const title = () => d.element("decisionTitle").textContent;
 
   d.renderDecision();
-  assert.equal(title(), "검증 결과를 확인하고 있습니다");
+  assert.equal(title(), "검증 결과를 불러오는 중입니다");
 
   d.renderEvaluations([{ basket: "kr_pocket", issues: [] }]);
   d.renderDecision();
-  assert.equal(title(), "현재 확인할 항목이 없습니다");
+  assert.equal(title(), "지금은 확인할 것이 없습니다");
 
   d.state.evaluations = null;
   d.state.evaluationsStatus = "error";
@@ -382,8 +389,8 @@ test("매수 차단과 거부 기록을 검증 카드에 표시", () => {
   d.renderEvaluations([{basket: "a", verdict: "WAIT", recent_order_rejections: 3,
     entry_status: {status: "BLOCKED", measured_at: "2026-10-12T10:10:00"}}]);
   const html = d.element("basketEval").innerHTML;
-  assert.match(html, /신규 매수 차단/);
-  assert.match(html, /주문 거부 기록 3건/);
+  assert.match(html, /신규 매수가 막혀 있습니다/);
+  assert.match(html, /주문 거부 3건/);
 });
 
 test("이번 달 입금이 있어도 지난달 부족 금액을 숨기지 않음", () => {
@@ -393,7 +400,7 @@ test("이번 달 입금이 있어도 지난달 부족 금액을 숨기지 않음
   d.state.baskets = [{basket: "kr_pocket", account_key: "basket_rebalance:kr_pocket", snapshot: {date: "2026-09-30"},
     contribution_status: {issues: ["2026-09 적립 90,000원 확인 필요"]}}];
   d.renderEvaluations([{basket: "kr_pocket", issues: []}]);
-  assert.equal(d.element("decisionTitle").textContent, "지난 적립 계획의 금액을 확인해 주세요");
+  assert.equal(d.element("decisionTitle").textContent, "지난 적립금이 기록에서 빠져 있습니다");
 });
 
 test("소액 입금 한 건으로 월 적립이 완료되지 않음", () => {
@@ -401,4 +408,40 @@ test("소액 입금 한 건으로 월 적립이 완료되지 않음", () => {
   d.state.flowStatus.set("test", "ready");
   d.state.flows.set("test", [{occurred_at: "2026-10-01T00:01:00", amount: 10000}]);
   assert.equal(d.currentMonthContributionState({basket: "test", contribution_plan: {enabled: true, amount: 100000}}), "partial");
+});
+
+test("주식 목표 비중 옆에 원래 몇 %에서 줄였는지 표시", () => {
+  const d = dashboard();
+  const overlay = {enabled: true, defensive_symbol: "357870", trend_below: true, drawdown_active: false};
+  const basket = {target_weights: {"069500": 0.2375, "357870": 0.7125}, overlay};
+  const caption = (scale) => { d.renderRiskExplanation({...basket, overlay: {...overlay, scale}}); return d.element("riskExplanation").innerHTML; };
+  assert.match(caption(0.5), /23\.8%<\/strong><span>원래 47\.5%에서 줄임/);
+  assert.match(caption(1), /원래 비중 그대로/);
+  assert.match(caption(null), /<span><\/span>/);
+  d.renderRiskExplanation({design_fraction: 0.6});
+  assert.match(d.element("riskExplanation").innerHTML, /60%<\/strong><span>고정/);
+});
+
+test("자동매매 상태가 계좌보다 먼저 도착해도 모의투자와 마지막 기록 날짜를 제대로 표시", () => {
+  const d = dashboard({ now: "2026-12-22T14:00:00+09:00" });
+  const runtime = {trading_halt: {halted: false}, market_regime: {regime: "disabled"}, scheduler_in_use: false, scheduler_stale: false};
+  d.renderRuntime(runtime);
+  assert.match(d.element("runtimeOps").innerHTML, /증권사 연결[^]*기록 없음/);
+  d.renderBasketTracks({mode: "paper", baskets: [{basket: "a", account_key: "a", display_name: "가", is_primary: true,
+    snapshot: {date: "2026-12-22", total_value: 100, cash: 10}, positions: [], target_weights: {}}]});
+  const html = d.element("runtimeOps").innerHTML;
+  assert.match(html, /증권사 연결[^]*모의투자[^]*실계좌에 연결하지 않음/);
+  assert.match(html, /하루 한 번/);
+  assert.match(html, /12월 22일<\/b><span>마지막 자산 기록/);
+  assert.doesNotMatch(html, /기록 없음|data-state="warning"/);
+});
+
+test("조회 기간 전에 넣은 적립금은 원금에만 넣고 첫날에 표시하지 않음", () => {
+  const d = dashboard();
+  const rows = ["2026-09-23", "2026-09-28"].map((date) => ({date, total_value: 390000, cumulative_return: -3}));
+  const before = d.buildSeries(rows, [{occurred_at: "2026-08-26T10:00:00", amount: 100000}], 300000);
+  assert.deepEqual([...before.principal], [400000, 400000]);
+  assert.equal(before.markers.length, 0);
+  const inside = d.buildSeries(rows, [{occurred_at: "2026-09-23T09:00:00", amount: 100000}, {occurred_at: "2026-09-26T09:00:00", amount: 50000}], 300000);
+  assert.deepEqual([...inside.markers.map((m) => m.index)], [0, 1]);
 });

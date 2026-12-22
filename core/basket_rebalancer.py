@@ -71,12 +71,12 @@ def check_basket_account_isolation(basket_names, config, mode: str) -> list[str]
         try:
             acct = config.get_account_no(rebalance_live_strategy_id(name)) or "(기본 계좌)"
         except Exception as exc:
-            return [f"바스켓 '{name}' 계좌 해석 실패(fail-closed): {exc}"]
+            return [f"'{name}'에 쓸 계좌번호를 찾지 못했습니다: {exc}"]
         by_account.setdefault(acct, []).append(name)
 
     return [
-        f"live 계좌 '{acct}'를 바스켓 {', '.join(ns)}가 공유합니다 — 같은 잔고에 "
-        "목표 비중이 중복 배분됩니다. kis_api.accounts에 바스켓별 계좌를 분리 지정하세요."
+        f"{', '.join(ns)}의 실계좌가 '{acct}'로 같습니다. 이대로 실행하면 같은 돈으로 두 번 사게 되니 "
+        "kis_api.accounts에 계좌를 따로 지정하세요."
         for acct, ns in by_account.items()
         if len(ns) > 1
     ]
@@ -269,7 +269,7 @@ class BasketRebalancer:
                 if issue_changed:
                     record_cycle_event(
                         "OVERLAY_DATA_ISSUE",
-                        f"바스켓 '{self.basket_name}' 위험 관리에 쓸 자료 문제: " + "; ".join(decision.data_issues),
+                        f"{self.basket_name}: 비중 판단에 쓸 데이터 문제. " + "; ".join(decision.data_issues),
                         severity="warning",
                         strategy=getattr(self, "account_key", None) or None,
                         mode=self._ledger_mode(),
@@ -278,7 +278,7 @@ class BasketRebalancer:
                 logger.warning("오버레이 데이터 문제 이벤트 기록 실패: {}", exc)
         elif previous_issues:
             from core.cycle_observability import record_cycle_event
-            record_cycle_event("OVERLAY_DATA_RECOVERED", f"바스켓 '{self.basket_name}' 위험 관리 자료 복구",
+            record_cycle_event("OVERLAY_DATA_RECOVERED", f"{self.basket_name}: 비중 판단에 쓸 데이터가 다시 들어옴",
                                strategy=self.account_key, mode=self._ledger_mode())
         if decision.reasons:
             logger.info("바스켓 '{}' 리스크 오버레이 발동: {} (배수 {})", self.basket_name, " · ".join(decision.reasons), decision.scale)
@@ -334,10 +334,10 @@ class BasketRebalancer:
                 self._overlay_source_dates = {}
             self._overlay_source_dates[source] = str(latest) if latest else None
             if latest != expected:
-                raise ValueError(f"최근 기록 {latest or '없음'}, 필요한 기준일 {expected}")
+                raise ValueError(f"마지막 기록 {latest or '없음'}, {expected} 기록이 필요함")
             return result
         except (ValueError, TypeError, OverflowError) as exc:
-            self._overlay_data_issue(f"{source}: {exc}. 자료 확인 전 비중 확대 보류")
+            self._overlay_data_issue(f"{source}: {exc}. 확인할 때까지 비중을 늘리지 않음")
             return None
 
     def _fetch_index_closes(self, symbol: str, ma_days: int) -> list[float] | None:
@@ -391,7 +391,7 @@ class BasketRebalancer:
             i for i in issues[:issues_before] if not i.startswith("지수 종가:")
         ]
         self._overlay_data_issue(
-            f"{symbol} 지수 자료가 늦어 {proxy} 종가로 추세를 봤음 — 지수 자료가 다시 들어오는지 확인 필요"
+            f"{symbol} 지수가 늦게 들어와 {proxy} 종가로 추세를 판단함. 지수가 다시 들어오는지 확인 필요"
         )
         logger.warning("바스켓 '{}' 추세 필터: {} 대신 {} 종가 사용", self.basket_name, symbol, proxy)
         return frame
@@ -646,6 +646,7 @@ class BasketRebalancer:
             if slot_amount < min_trade or price > slot_amount:
                 unfilled.append({
                     "symbol": symbol,
+                    "name": (self.basket.get("holding_names") or {}).get(symbol),
                     "price": float(price),
                     "slot_amount": float(slot_amount),
                     "target_weight": float(target_w),
@@ -701,7 +702,7 @@ class BasketRebalancer:
                 default=0,
             )
             if max_drift >= threshold:
-                return True, f"최대 드리프트 {max_drift:.1%} >= 임계값 {threshold:.1%}"
+                return True, f"목표와 가장 벌어진 종목의 차이가 {max_drift * 100:.1f}%p (기준 {threshold * 100:.1f}%p)"
             # 종목별 드리프트가 전부 임계값 아래여도, 그 얇은 미달분의 합이 설계 배치율에서
             # 크게 벗어나 있으면 리밸런싱이 필요하다. 종목별 트리거만 보면 '현금이 새는'
             # 상태를 영영 못 본다 — 매도는 min_trade를 넘겨 집행되는데 그 대금을 되돌리는
@@ -711,10 +712,10 @@ class BasketRebalancer:
             band = float(self.rebalance_cfg.get("deployment_band", 0.03))
             if gap is not None and abs(gap) >= band:
                 return True, (
-                    f"집계 배치율 이탈 {gap:+.1%} (허용 밴드 ±{band:.1%}) — "
-                    f"종목별 드리프트 {max_drift:.1%}는 임계값 미만"
+                    f"주식 비중이 목표보다 {abs(gap) * 100:.1f}%p {'많음' if gap > 0 else '적음'} (허용 ±{band * 100:.1f}%p), "
+                    f"종목별로는 {max_drift * 100:.1f}%p까지만 벌어짐"
                 )
-            return False, f"드리프트 {max_drift:.1%} < 임계값 {threshold:.1%}"
+            return False, f"목표와 가장 벌어진 종목도 {max_drift * 100:.1f}%p 차이 (기준 {threshold * 100:.1f}%p)"
 
         elif trigger == "weekly":
             weekday = self.rebalance_cfg.get("weekday", 0)
@@ -892,10 +893,10 @@ class BasketRebalancer:
             if quote:
                 quote_days.add(str(quote)[:10])
         if latest is None:
-            context["issues"].append(f"{benchmark} 가격 없음 — 오늘 상대 손절 판단 보류")
+            context["issues"].append(f"{benchmark} 가격이 없어 오늘은 시장 대비 손절을 판단하지 않음")
         elif quote_days and quote_days != {str(latest)}:
             context["issues"].append(
-                f"{benchmark} 기준일 {latest}가 보유 종목 시세 {sorted(quote_days)}와 달라 오늘 상대 손절 판단 보류"
+                f"{benchmark} 시세 날짜({latest})가 보유 종목 시세 날짜({', '.join(map(str, sorted(quote_days)))})와 달라 오늘은 시장 대비 손절을 판단하지 않음"
             )
         else:
             context["price"] = closes[latest]
@@ -904,11 +905,11 @@ class BasketRebalancer:
         for symbol, quantity in held.items():
             entry = basis.get(symbol)
             if not entry or entry.get("quantity") != quantity:
-                context["issues"].append(f"{symbol} 매수 기록과 보유 수량이 달라 절대 기준으로 판단")
+                context["issues"].append(f"{symbol} 매수 기록과 보유 수량이 달라 매수가 기준으로 판단")
                 continue
             context["basis"][symbol] = entry.get("basis")
             if entry.get("missing"):
-                context["issues"].append(f"{symbol} 매입일 {benchmark} 종가 없음({', '.join(entry['missing'])})")
+                context["issues"].append(f"{symbol} 매수일의 {benchmark} 종가 없음({', '.join(entry['missing'])})")
         if context["issues"]:
             logger.warning("바스켓 '{}' 상대 손절 자료 문제: {}", self.basket_name, "; ".join(context["issues"]))
             try:
@@ -916,7 +917,7 @@ class BasketRebalancer:
 
                 record_event_once_per_day(
                     "RELATIVE_STOP_DATA_ISSUE",
-                    f"바스켓 '{self.basket_name}' 상대 손절 자료 문제: " + "; ".join(context["issues"]),
+                    f"{self.basket_name}: 시장 대비 손절 계산에 쓸 데이터 문제. " + "; ".join(context["issues"]),
                     severity="warning", strategy=self.account_key, mode=self._ledger_mode(),
                 )
             except Exception as exc:
@@ -996,7 +997,7 @@ class BasketRebalancer:
                 if abs(drift) * investable >= min_trade:
                     self._plan_diagnostics.append({
                         "symbol": symbol, "code": "WITHIN_BAND", "gap_amount": abs(drift) * investable,
-                        "reason": f"비중 차이 {drift:+.1%}가 허용 범위 ±{drift_limit:.1%} 안",
+                        "reason": f"비중 차이 {drift:+.1%}, 허용 범위 ±{drift_limit:.1%} 안",
                     })
                 continue
             if drift > 0 and symbol in cooldown:
@@ -1009,7 +1010,7 @@ class BasketRebalancer:
             trade_value = abs(investable * target_w - investable * actual_w)
             if trade_value < min_trade:
                 self._plan_diagnostics.append({"symbol": symbol, "code": "MIN_TRADE", "gap_amount": trade_value,
-                                               "reason": f"조정액 {trade_value:,.0f}원 < 최소 거래 {min_trade:,.0f}원"})
+                                               "reason": f"맞출 금액 {trade_value:,.0f}원이 최소 거래금액 {min_trade:,.0f}원보다 적음"})
                 if drift > 0 and actual_w <= 0:
                     # 미보유 슬롯의 목표 금액이 min_trade_amount보다 작으면 이 분기에서
                     # 영원히 침묵 스킵된다 — 채움 불가(아래 quantity<=0)와 같은 부류의
@@ -1022,13 +1023,13 @@ class BasketRebalancer:
                 continue
             price = prices.get(symbol, 0)
             if price <= 0:
-                self._plan_diagnostics.append({"symbol": symbol, "code": "MISSING_PRICE", "reason": "시장가격 미확보"})
+                self._plan_diagnostics.append({"symbol": symbol, "code": "MISSING_PRICE", "reason": "현재가를 못 받음"})
                 logger.warning("종목 {} 가격 조회 불가 — 스킵", symbol)
                 continue
             quantity = int(trade_value / price)
             if quantity <= 0:
                 self._plan_diagnostics.append({"symbol": symbol, "code": "MIN_LOT", "gap_amount": trade_value,
-                                               "price": price, "reason": f"조정액 {trade_value:,.0f}원 < 1주 {price:,.0f}원"})
+                                               "price": price, "reason": f"맞출 금액 {trade_value:,.0f}원이 1주 가격 {price:,.0f}원보다 적음"})
                 if drift > 0 and actual_w <= 0:
                     # 미보유 슬롯인데 1주 가격이 목표 거래금액을 초과 — 현재 자본
                     # 규모로는 이 슬롯을 영원히 채울 수 없다(예: 자본 1,000만·목표
@@ -1082,7 +1083,7 @@ class BasketRebalancer:
         for order, notional in candidates:
             budget_left = max_turnover_amount - total_trade_amount
             if budget_left < min_trade:
-                self._plan_diagnostics.append({"symbol": order.symbol, "code": "TURNOVER_LIMIT", "reason": "남은 회전 한도 부족"})
+                self._plan_diagnostics.append({"symbol": order.symbol, "code": "TURNOVER_LIMIT", "reason": "하루 매매 한도를 다 씀"})
                 break
             if notional > budget_left:
                 order.quantity = int(budget_left / order.price)
@@ -1105,7 +1106,7 @@ class BasketRebalancer:
                         continue
                     order.reason += " (투자 비중 상한까지만)"
             if order.quantity <= 0 or notional < min_trade:
-                self._plan_diagnostics.append({"symbol": order.symbol, "code": "MIN_TRADE_AFTER_ROUNDING", "reason": "정수 수량·회전 한도 적용 후 최소 거래액 미달"})
+                self._plan_diagnostics.append({"symbol": order.symbol, "code": "MIN_TRADE_AFTER_ROUNDING", "reason": "1주 단위와 매매 한도에 맞추면 최소 거래금액에 못 미침"})
                 continue
             orders.append(order)
             total_trade_amount += notional
@@ -1255,7 +1256,7 @@ class BasketRebalancer:
         funded_quantities = {o.symbol: o.quantity for o in orders}
         for symbol, quantity in planned_quantities.items():
             if funded_quantities.get(symbol, 0) < quantity:
-                self._plan_diagnostics.append({"symbol": symbol, "code": "CASH_RESERVE", "reason": "거래 비용·현금 유보액을 반영해 주문 축소"})
+                self._plan_diagnostics.append({"symbol": symbol, "code": "CASH_RESERVE", "reason": "비용과 남겨 둘 현금을 빼고 수량을 줄임"})
         ordered_symbols = {o.symbol for o in orders}
         self._plan_diagnostics = [d for d in self._plan_diagnostics if d["symbol"] not in ordered_symbols or d["code"] == "CASH_RESERVE"]
         total_trade_amount = sum(o.quantity * o.price for o in orders)
@@ -1339,8 +1340,8 @@ class BasketRebalancer:
                     self._plan_diagnostics.append({
                         "symbol": symbol, "code": code, "price": float(prices[symbol]),
                         "reason": (
-                            f"1주 단위라 지금 수량이 목표에 가장 가깝습니다 — 현재 "
-                            f"{plan.weights_after[symbol]:.1%}, 목표 {total_targets[symbol]:.1%}"
+                            f"1주 단위라 지금 수량이 목표에 가장 가까움(현재 "
+                            f"{plan.weights_after[symbol]:.1%}, 목표 {total_targets[symbol]:.1%})"
                         ),
                     })
                 continue
@@ -1513,7 +1514,7 @@ class BasketRebalancer:
                     from core.cycle_observability import record_event_once_per_day
 
                     record_event_once_per_day(
-                        "STALE_QUOTE_BLOCKED", f"바스켓 '{self.basket_name}' {order.symbol} 주문 보류: {stale}",
+                        "STALE_QUOTE_BLOCKED", f"{self.basket_name}: {order.symbol} 주문 보류, {stale}",
                         severity="warning", strategy=self.account_key, mode=self._ledger_mode(),
                     )
                 except Exception as exc:
@@ -1606,7 +1607,7 @@ class BasketRebalancer:
         # 거래 시간 판정과 같은 시계를 쓴다(장중 여부와 '오늘'이 서로 다른 시계를 보면 안 된다).
         today = _now_kst().date().isoformat()
         if quote_date and str(quote_date)[:10] != today:
-            return f"시세 기준일 {str(quote_date)[:10]} — 오늘({today}) 시세가 아니어서 주문하지 않음"
+            return f"시세 기준일 {str(quote_date)[:10]}, 오늘({today}) 시세가 아니어서 주문하지 않음"
         prev_close = quote.get("prev_close")
         try:
             if prev_close and float(prev_close) > 0:
@@ -1614,10 +1615,10 @@ class BasketRebalancer:
                 if abs(move) > self._MAX_DAILY_MOVE:
                     return (
                         f"주문 가격 {float(order.price):,.0f}원이 전일 종가 {float(prev_close):,.0f}원 대비 "
-                        f"{move:+.1%} — 가격제한폭 밖이라 시세 자료 오류로 보고 주문하지 않음"
+                        f"{move:+.1%}, 가격제한폭 밖이라 시세 오류로 보고 주문하지 않음"
                     )
         except (TypeError, ValueError):
-            return "주문 가격 확인 실패"
+            return "주문 가격을 확인하지 못함"
         return None
 
     # ------------------------------------------------------------------
@@ -1631,12 +1632,11 @@ class BasketRebalancer:
         should, reason = self.should_rebalance(prices)
 
         lines = [
-            f"=== 바스켓: {self.basket.get('name', self.basket_name)} ===",
-            f"종목 수: {len(self.holdings)}",
-            f"리밸런싱 트리거: {self.rebalance_cfg.get('trigger', 'drift')}",
-            f"리밸런싱 필요: {'예' if should else '아니오'} ({reason})",
+            f"=== {self.basket.get('name', self.basket_name)} ===",
+            f"종목 {len(self.holdings)}개",
+            f"리밸런싱 {'필요' if should else '필요 없음'}: {reason}",
             "",
-            f"{'종목':>8}  {'목표':>6}  {'실제':>6}  {'드리프트':>8}",
+            f"{'종목':>8}  {'목표':>6}  {'실제':>6}  {'차이':>8}",
             "-" * 40,
         ]
 

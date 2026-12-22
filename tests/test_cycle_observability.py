@@ -43,14 +43,14 @@ class TestFindSnapshotGaps:
 class TestFormatGapAlert:
     def test_includes_today_flag(self):
         msg = format_gap_alert("kr_x", [date(2026, 6, 26)], today=date(2026, 6, 26))
-        assert "오늘 포함" in msg
+        assert "오늘 기록도 없으니" in msg and "다시 실행" in msg
         assert "kr_x" in msg
         assert "1일" in msg
 
     def test_prior_gap_no_today_flag(self):
         msg = format_gap_alert("kr_x", [date(2026, 6, 26)], today=date(2026, 6, 29))
-        assert "오늘 포함" not in msg
-        assert "재실행 권장" in msg
+        assert "오늘 기록도 없으니" not in msg
+        assert "2026-06-26" in msg and "돌았는지 확인" in msg
 
     def test_truncates_many_gaps(self):
         gaps = [date(2026, 6, d) for d in range(1, 10)]  # 9일

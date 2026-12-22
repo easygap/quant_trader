@@ -29,41 +29,41 @@ class TestBuildWeeklySummary:
     def test_title_has_verdict_and_basket(self):
         out = build_weekly_summary(basket_name="kr_diversified_hold", eval_result=_eval())
         assert "kr_diversified_hold" in out["title"]
-        assert "WAIT" in out["title"]
+        assert "검증 중" in out["title"]
 
     def test_performance_week_and_cumulative(self):
         out = build_weekly_summary(
             basket_name="b", eval_result=_eval(), week_nav_change_pct=-1.2,
         )
-        perf = _fields(out)["💰 성과"]
-        assert "주간 -1.20%" in perf
+        perf = _fields(out)["💰 수익률"]
+        assert "이번 주 -1.20%" in perf
         assert "누적 -5.47%" in perf
 
     def test_attribution_fields_present(self):
         f = _fields(build_weekly_summary(basket_name="b", eval_result=_eval()))
-        assert "NAV -5.47% vs KS11 +0.71%" in f["📊 vs KS11"]
-        assert "실행 -2.04%p" in f["🔎 귀속 분해"]
-        assert "구성 -5.51%p" in f["🔎 귀속 분해"]
+        assert "계좌 -5.47%, 코스피 +0.71%" in f["📊 코스피 대비"]
+        assert "체결 -2.04%p" in f["🔎 차이가 난 이유"]
+        assert "종목 구성 -5.51%p" in f["🔎 차이가 난 이유"]
 
     def test_progress_field(self):
         f = _fields(build_weekly_summary(basket_name="b", eval_result=_eval()))
-        assert "22/60일" in f["📅 진행률"]
-        assert "커버리지 95%" in f["📅 진행률"]
+        assert "22/60거래일" in f["📅 모의투자 검증"]
+        assert "기록률 95%" in f["📅 모의투자 검증"]
 
     def test_event_counts_and_no_incident(self):
         f = _fields(build_weekly_summary(
             basket_name="b", eval_result=_eval(), missing_days=0, cycle_errors=0,
         ))
-        assert "무사고" not in f["🛠 주간 이벤트"]
-        assert "주문 거부 기록 미확인" in f["🛠 주간 이벤트"]
+        assert "이상 없음" not in f["🛠 이번 주 운영"]
+        assert "주문 거부는 확인 못 함" in f["🛠 이번 주 운영"]
 
     def test_event_counts_with_incidents(self):
         f = _fields(build_weekly_summary(
             basket_name="b", eval_result=_eval(), missing_days=1, cycle_errors=2,
         ))
-        ev = f["🛠 주간 이벤트"]
-        assert "결측 1일" in ev and "사이클 오류 2건" in ev
-        assert "무사고" not in ev
+        ev = f["🛠 이번 주 운영"]
+        assert "기록 누락 1일" in ev and "실행 오류 2건" in ev
+        assert "이상 없음" not in ev
 
     def test_missing_days_counts_distinct_not_events(self):
         # 하루 결측이 여러 SNAPSHOT_GAP 이벤트로 재경보돼도 '1일'로만 집계돼야 한다
@@ -71,12 +71,12 @@ class TestBuildWeeklySummary:
         f = _fields(build_weekly_summary(
             basket_name="b", eval_result=_eval(), missing_days=1, cycle_errors=0,
         ))
-        assert "결측 1일" in f["🛠 주간 이벤트"]
+        assert "기록 누락 1일" in f["🛠 이번 주 운영"]
 
     def test_missing_week_change_omits_week_term(self):
         f = _fields(build_weekly_summary(basket_name="b", eval_result=_eval()))
-        assert "주간" not in f["💰 성과"]
-        assert "누적 -5.47%" in f["💰 성과"]
+        assert "이번 주" not in f["💰 수익률"]
+        assert "누적 -5.47%" in f["💰 수익률"]
 
     def test_text_fallback_contains_fields(self):
         out = build_weekly_summary(basket_name="b", eval_result=_eval())
@@ -90,8 +90,8 @@ class TestBuildWeeklySummary:
                          "snapshot_coverage": 1.0, "metrics": {"nav_return_pct": None}},
         )
         names = [f["name"] for f in out["fields"]]
-        assert "🔎 귀속 분해" not in names  # 귀속 데이터 없으면 생략
-        assert "🛠 주간 이벤트" in names    # 이벤트 필드는 항상
+        assert "🔎 차이가 난 이유" not in names  # 나눠 볼 데이터가 없으면 생략
+        assert "🛠 이번 주 운영" in names        # 운영 칸은 항상
 
 
 def test_weekly_summary_shows_money_weighted_return_next_to_twr():
@@ -104,9 +104,23 @@ def test_weekly_summary_shows_money_weighted_return_next_to_twr():
             "nav_return_pct": -9.89, "money_weighted_return_pct": -9.81, "contributed_capital": 400_000.0,
         }},
     )
-    perf = next(f for f in out["fields"] if f["name"] == "💰 성과")["value"]
+    perf = next(f for f in out["fields"] if f["name"] == "💰 수익률")["value"]
     assert "누적 -9.89%" in perf
-    assert "넣은 돈 400,000원 기준 -9.81%" in perf
+    assert "투자원금 400,000원 기준 -9.81%" in perf
+
+
+def test_weekly_summary_does_not_repeat_the_same_return_or_overshoot_progress():
+    """입금이 없던 계좌는 수익률을 한 번만, 기준을 넘긴 검증 기간은 '134/60 (223%)' 대신 채웠다고 적는다."""
+    from core.weekly_report import build_weekly_summary
+
+    out = build_weekly_summary(
+        basket_name="kr_diversified_hold",
+        eval_result={"verdict": "PASS_CANDIDATE", "progress_days": 134, "min_trading_days": 60, "snapshot_coverage": 1.0,
+                     "metrics": {"nav_return_pct": -14.84, "money_weighted_return_pct": -14.841, "contributed_capital": 10_000_000.0}},
+    )
+    fields = {f["name"]: f["value"] for f in out["fields"]}
+    assert fields["💰 수익률"] == "누적 -14.84%"
+    assert fields["📅 모의투자 검증"] == "134거래일 (기준 60일 충족) · 기록률 100%"
 
 
 def test_money_weighted_metrics_match_modified_dietz():

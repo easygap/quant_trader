@@ -19,6 +19,12 @@ def get_operations_json():
             result[key] = reader()
         except Exception:
             result[key] = {"status": "unavailable", "issues": ["저장 자료를 읽을 수 없습니다."]}
+    try:
+        from core.basket_rebalancer import BasketRebalancer
+        result["account_names"] = {key: basket.get("name") or key
+                                   for key, basket in BasketRebalancer._load_baskets_config().items()}
+    except Exception:
+        result["account_names"] = {}
     return result
 
 

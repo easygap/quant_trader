@@ -1161,7 +1161,7 @@ def test_execute_buy_blocks_when_market_regime_disallows_new_buys(fresh_db, monk
     assert result["success"] is False
     assert result["market_regime_blocked"] is True
     assert result["market_regime"] == "unknown"
-    assert "시장 국면" in result["reason"]
+    assert "추세를 확인하지 못해 신규 매수를 막았습니다" in result["reason"]
 
 
 def test_execute_buy_blocks_when_market_regime_module_raises(fresh_db, monkeypatch):

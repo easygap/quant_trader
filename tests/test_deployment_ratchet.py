@@ -76,7 +76,7 @@ def test_thin_shortfall_is_topped_up_not_left_as_idle_cash(wired):
     wired(rb, 10_000_000)
 
     should, reason = rb.should_rebalance(prices)
-    assert should is True and "집계 배치율" in reason
+    assert should is True and "주식 비중이 목표보다" in reason and "적음" in reason
 
     orders = rb.plan_rebalance(prices)
     assert orders, "집계 미달이 보충되지 않았다 — 현금 래칫 회귀"
@@ -365,7 +365,7 @@ def test_missing_deposit_is_flagged_after_grace():
     r = summarize_contribution_plan("kr_pocket", plan, None,
                                     date(2026, 7, 10), date(2026, 8, 26))
     assert r["verdict"] == "ATTENTION"
-    assert "미실행" in r["note"]
+    assert "입금 기록이 없습니다" in r["note"]
     assert r["days_since"] == 47
 
 
@@ -382,7 +382,7 @@ def test_stale_deposit_is_flagged():
     r = summarize_contribution_plan("kr_pocket", plan, datetime(2026, 6, 1),
                                     date(2026, 5, 1), date(2026, 8, 26))
     assert r["verdict"] == "ATTENTION"
-    assert "지연" in r["note"]
+    assert "86일째 없습니다" in r["note"]
 
 
 def test_recent_deposit_is_ok():

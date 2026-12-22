@@ -258,20 +258,19 @@ def compute_decision(
             # 원인을 구분해 적는다. 자료가 오래돼 입력이 비었는데 '200일치 부족'이라고
             # 쓰면 운영자가 엉뚱한 곳(기간 설정)을 보게 된다(2026-09-17 이후 실제 사례).
             cause = (
-                f"종가 {cfg.trend.ma_days}일치 부족" if index_closes
-                else "종가를 쓸 수 없음(조회 실패 또는 오래된 자료)"
+                f"종가가 {cfg.trend.ma_days}일치에 못 미침" if index_closes
+                else "종가를 못 받았거나 오래됨"
             )
             decision.data_issues.append(
-                f"추세 필터: {cfg.trend.index_symbol} {cause} — 직전 상태 유지"
+                f"{_index_name(cfg)} {cause}. 추세는 직전 판단 그대로"
             )
         decision.trend_below = below
         if below:
             scale *= cfg.trend.off_scale
             scales.append(cfg.trend.off_scale)
             decision.reasons.append(
-                f"{cfg.trend.index_symbol} {cfg.trend.ma_days}일선 아래"
+                f"{_index_name(cfg)} {cfg.trend.ma_days}일선 아래"
                 + (f"({rel:+.1%})" if rel is not None else "")
-                + f" → 주식 비중 ×{cfg.trend.off_scale:g}"
             )
 
     if cfg.drawdown.enabled:
@@ -279,21 +278,20 @@ def compute_decision(
         active = drawdown_guard_active(dd, cfg.drawdown, prev.get("drawdown_active"))
         decision.drawdown = None if dd is None else round(dd, 4)
         if dd is None:
-            decision.data_issues.append("낙폭 제어: NAV 기록 없음 — 직전 상태 유지")
+            decision.data_issues.append("자산 기록이 없어 낙폭은 직전 판단 그대로")
         decision.drawdown_active = active
         if active:
             scale *= cfg.drawdown.scale
             scales.append(cfg.drawdown.scale)
             decision.reasons.append(
-                f"고점 대비 낙폭 {dd:+.1%}" if dd is not None else "낙폭 제어 발동 중"
+                f"계좌 고점 대비 {dd:+.1%}" if dd is not None else "계좌 낙폭 기준 초과"
             )
-            decision.reasons[-1] += f" → 주식 비중 ×{cfg.drawdown.scale:g}"
 
     if cfg.volatility.enabled:
         vs, vol = volatility_scale(daily_returns or [], cfg.volatility)
         decision.realized_vol = None if vol is None else round(vol, 4)
         if vs is None:
-            decision.data_issues.append("변동성 계산에 필요한 일간 수익률이 부족해 비중 확대를 보류했습니다")
+            decision.data_issues.append("수익률 기록이 부족해 변동성은 판단하지 못함. 비중은 늘리지 않음")
             prev_vs = prev.get("vol_scale")
             vs = float(prev_vs) if isinstance(prev_vs, (int, float)) else 1.0
         decision.vol_scale = vs
@@ -301,8 +299,7 @@ def compute_decision(
             scale *= vs
             scales.append(vs)
             decision.reasons.append(
-                f"실현 변동성 {vol:.0%} > 목표 {cfg.volatility.target:.0%} → 주식 비중 ×{vs:g}"
-                if vol is not None else f"변동성 목표 배수 ×{vs:g}"
+                f"최근 변동성 {vol:.0%}, 목표 {cfg.volatility.target:.0%} 초과" if vol is not None else "변동성 목표 초과"
             )
 
     if cfg.combination == "minimum":
@@ -320,10 +317,15 @@ def compute_decision(
     return decision
 
 
+def _index_name(cfg: OverlayConfig) -> str:
+    """화면에 쓰는 지수 이름."""
+    return {"KS200": "코스피200", "KS11": "코스피"}.get(cfg.trend.index_symbol, cfg.trend.index_symbol)
+
+
 def describe_decision(decision: OverlayDecision | dict[str, Any] | None, cfg: OverlayConfig | None = None) -> str:
-    """대시보드·헬스용 한 줄 설명."""
+    """화면과 점검 결과에 쓰는 한 줄 설명."""
     if decision is None:
-        return "첫 실행 대기: 위험 관리 조건을 아직 확인하지 않았습니다"
+        return "아직 판단 기록이 없습니다. 첫 실행 때 확인합니다"
     d = decision.to_dict() if isinstance(decision, OverlayDecision) else dict(decision)
     scale = float(d.get("scale", 1.0))
     parts = list(d.get("reasons") or [])
@@ -332,13 +334,13 @@ def describe_decision(decision: OverlayDecision | dict[str, Any] | None, cfg: Ov
     held_back = d.get("held_back")
     if held_back is None:
         held_back = bool(issues)
-    if not parts:
-        text = "자료 확인 전 비중 확대 보류" if held_back else "기본 투자 비중 유지"
+    if parts:
+        text = " · ".join(parts) + f". 주식 비중을 원래의 {scale:.0%}로 줄였습니다"
+    elif held_back:
+        text = f"데이터를 확인할 때까지 비중을 늘리지 않습니다. 지금은 원래의 {scale:.0%}입니다"
     else:
-        text = " · ".join(parts)
-    if issues:
-        text += " · 확인 필요: " + "; ".join(issues)
-    return f"{text}. 주식 목표 비중은 기본 설정의 {scale:.0%}입니다"
+        text = "원래 비중을 유지합니다"
+    return text + (f" (확인 필요: {'; '.join(issues)})" if issues else "")
 
 
 def overlay_target_weights(

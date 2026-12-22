@@ -313,39 +313,40 @@ class Notifier:
                 "inline": True,
             })
 
-        title = f"{'🟢 매수' if is_buy else '🔴 매도'} — {action}"
+        title = "🟢 매수 체결" if is_buy else "🔴 매도 체결"
         self.send_embed(title, "", color=color, fields=fields, critical=action != "BUY" and pnl_rate <= -5.0)
 
     def send_daily_report(self, report: dict) -> None:
         fields = [
-            {"name": "💰 총 평가금", "value": f"{report.get('total_value', 0):,.0f}원", "inline": True},
+            {"name": "💰 총자산", "value": f"{report.get('total_value', 0):,.0f}원", "inline": True},
             {"name": "💵 현금", "value": f"{report.get('cash', 0):,.0f}원", "inline": True},
             # 계산하지 못한 날(첫 기록·입금 조회 실패)은 0.00%가 아니라 '—'로 둔다.
-            {"name": "📈 일일 수익률", "value": (
+            {"name": "📈 하루 수익률", "value": (
                 "—" if report.get("daily_return") is None else f"{report['daily_return']:.2f}%"
             ), "inline": True},
             {"name": "📊 누적 수익률", "value": f"{report.get('cumulative_return', 0):.2f}%", "inline": True},
-            {"name": "📉 MDD", "value": f"{report.get('mdd', 0):.2f}%", "inline": True},
+            {"name": "📉 최대 낙폭", "value": f"{report.get('mdd', 0):.2f}%", "inline": True},
             {"name": "📋 보유 종목", "value": f"{report.get('position_count', 0)}개", "inline": True},
-            {"name": "🔄 당일 매매", "value": f"{report.get('total_trades', 0)}건", "inline": True},
+            {"name": "🔄 오늘 매매", "value": f"{report.get('total_trades', 0)}건", "inline": True},
         ]
         # 적립식 계정: 누적 원금(초기+입금)을 평가액과 분리 표기(있을 때만) —
         # '내가 넣은 돈 대비 얼마'가 한눈에 보이게.
         if report.get("principal") is not None:
             fields.insert(1, {
-                "name": "💳 누적 원금",
+                "name": "💳 투자원금",
                 "value": f"{report.get('principal', 0):,.0f}원",
                 "inline": True,
             })
-        # 리포트 v2 부가 필드(있을 때만) — 시장/설계/일정 대비 판단용.
+        # 있을 때만 붙이는 항목.
         # 값은 core.basket_evaluation.build_daily_report_extras가 만든 문자열이다.
         for key, label, inline in (
-            ("benchmark_gap", "📊 vs KS11", False),
-            ("deployment", "🎯 주식 배치율", False),
-            ("progress", "📅 진행률", False),
-            ("cost", "💸 누적 비용", True),
-            ("risk", "📉 리스크", False),
-            ("slot_warning", "⚠️ 미체결 슬롯", False),
+            ("benchmark_gap", "📊 코스피 대비", False),
+            ("deployment", "🎯 주식 비중", False),
+            ("progress", "📅 모의투자 검증", False),
+            ("cost", "💸 거래 비용", True),
+            ("risk", "📉 변동성·손실", False),
+            ("slot_warning", "⚠️ 못 산 종목", False),
+            ("desk", "📌 확인할 일", False),
         ):
             val = report.get(key)
             if val:
@@ -367,7 +368,8 @@ class Notifier:
 
         cum_return = report.get("cumulative_return", 0)
         color = 0x27AE60 if cum_return >= 0 else 0xE74C3C
-        self.send_embed("📊 일일 리포트", "", color=color, fields=fields)
+        title = f"📊 일일 리포트: {report['account']}" if report.get("account") else "📊 일일 리포트"
+        self.send_embed(title, "", color=color, fields=fields)
 
     def send_signal_alert(self, symbol: str, signal_info: dict) -> None:
         signal = signal_info.get("signal", "HOLD")

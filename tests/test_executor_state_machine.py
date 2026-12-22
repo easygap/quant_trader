@@ -63,6 +63,11 @@ class TestExecutorUsesStateMachine:
         session.commit()
         session.close()
 
+    def teardown_method(self):
+        """_make_executor가 바꾼 공용 설정이 다음 테스트로 넘어가지 않게 버린다."""
+        from config.config_loader import Config
+        Config._instance = None
+
     def _make_executor(self):
         from core.order_executor import OrderExecutor
         from config.config_loader import Config

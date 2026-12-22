@@ -55,17 +55,17 @@ def simulate_slot_fills(
             "unfillable": False, "reason": "",
         }
         if price <= 0:
-            row["reason"] = "가격 조회 불가"
+            row["reason"] = "가격 조회 실패"
             unknown += 1
         else:
             shares = int(slot_amount // price)
             if slot_amount < min_trade_amount:
                 row["unfillable"] = True
-                row["reason"] = f"슬롯 {slot_amount:,.0f} < 최소거래 {min_trade_amount:,.0f}"
+                row["reason"] = f"배정 금액이 최소 주문 금액({min_trade_amount:,.0f}원)보다 작음"
                 unfillable += 1
             elif shares <= 0:
                 row["unfillable"] = True
-                row["reason"] = f"1주 {price:,.0f} > 슬롯 {slot_amount:,.0f}"
+                row["reason"] = "1주 가격이 배정 금액보다 비쌈"
                 unfillable += 1
             else:
                 row["shares"] = shares
@@ -87,39 +87,39 @@ def format_simulation(basket_name: str, capital: float, result: dict[str, Any]) 
     """시뮬레이션 결과를 사람이 읽는 표로 포맷한다(순수 함수)."""
     lines = [
         "=" * 72,
-        f"  자본 {capital:,.0f}원 — 바스켓 '{basket_name}' 슬롯 채움 시뮬레이션",
+        f"  {basket_name}: {capital:,.0f}원으로 종목마다 몇 주씩 살 수 있나",
         "=" * 72,
-        f"  {'종목':<8} {'비중':>5} {'슬롯금액':>12} {'1주가격':>12} {'주수':>4} {'채움율':>7}  비고",
+        f"  {'종목':<8} {'비중':>5} {'배정금액':>12} {'1주가격':>12} {'수량':>4} {'채운비율':>7}  비고",
     ]
     for s in result["slots"]:
         mark = "❌" if s["unfillable"] else ("❓" if s["price"] <= 0 else "  ")
         lines.append(
             f"  {s['symbol']:<8} {s['weight']:>5.0%} {s['slot_amount']:>12,.0f} "
-            f"{s['price']:>12,.0f} {s['shares']:>4} {s['fill_ratio']:>7.1%} {mark}{s['reason']}"
+            f"{s['price']:>12,.0f} {s['shares']:>4} {s['fill_ratio']:>7.1%} {mark} {s['reason']}".rstrip()
         )
     dep = result["deployment_ratio"]
     design = result["design_fraction"]
     lines.append("-" * 72)
     lines.append(
-        f"  총 배치율 {dep:.1%} / 설계 {design:.0%} ({(dep - design) * 100:+.1f}%p) · "
-        f"미체결 {result['unfillable_count']}개"
-        + (f" · 가격불명 {result['unknown_count']}개" if result["unknown_count"] else "")
+        f"  주식 비중 {dep:.1%} (목표 {design:.0%}, 차이 {(dep - design) * 100:+.1f}%p) · "
+        f"못 사는 종목 {result['unfillable_count']}개"
+        + (f" · 가격을 모르는 종목 {result['unknown_count']}개" if result["unknown_count"] else "")
     )
     if result["unfillable_count"] == 0 and result["unknown_count"] == 0:
-        lines.append("  → 이 자본이면 전 슬롯 매수 가능 (절사 잔여만 남음)")
+        lines.append("  → 이 금액이면 모든 종목을 살 수 있습니다. 1주가 안 되는 돈만 남습니다.")
     lines.append("=" * 72)
     return "\n".join(lines)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="자본 규모별 바스켓 슬롯 채움 시뮬레이터 (읽기 전용)")
+    parser = argparse.ArgumentParser(description="금액별로 종목을 몇 주씩 살 수 있는지 계산합니다. 주문은 하지 않습니다.")
     parser.add_argument("--basket", type=str, default=None,
-                        help="대상 바스켓 (미지정 시 enabled 바스켓, 정확히 1개여야 함)")
-    parser.add_argument("--capital", type=float, default=None, help="단일 자본 금액")
+                        help="계좌 이름 (켜진 계좌가 하나뿐이면 빼도 됩니다)")
+    parser.add_argument("--capital", type=float, default=None, help="금액 하나만 볼 때 (원)")
     parser.add_argument(
         "--capitals", type=str,
         default="10000000,30000000,32000000,34000000,40000000,62000000",
-        help="쉼표 구분 자본 스윕 (기본: 문서 §3 표의 구간)",
+        help="여러 금액을 한꺼번에 볼 때 (쉼표로 구분)",
     )
     args = parser.parse_args()
 
@@ -131,13 +131,13 @@ def main() -> int:
     if not basket_name:
         enabled = BasketRebalancer.get_enabled_baskets()
         if len(enabled) != 1:
-            logger.error("대상 바스켓이 모호합니다 (enabled={}) — --basket으로 지정하세요.", enabled)
+            logger.error("켜진 계좌가 하나가 아닙니다({}). --basket으로 하나를 고르세요.", enabled)
             return 1
         basket_name = enabled[0]
 
     basket_cfg = BasketRebalancer._load_baskets_config().get(basket_name)
     if not basket_cfg:
-        logger.error("바스켓 '{}' 설정 없음 (config/baskets.yaml)", basket_name)
+        logger.error("'{}' 계좌가 config/baskets.yaml에 없습니다.", basket_name)
         return 1
     holdings = basket_cfg.get("holdings") or {}
     min_trade = float((basket_cfg.get("rebalance") or {}).get("min_trade_amount", 0) or 0)
@@ -152,7 +152,7 @@ def main() -> int:
     prices: dict[str, float] = rebalancer._fetch_current_prices()
     missing = [s for s in holdings if s not in prices]
     if missing:
-        logger.warning("가격 조회 실패 종목: {} — 해당 슬롯은 '가격 조회 불가'로 표시", missing)
+        logger.warning("가격을 받지 못한 종목: {}", missing)
 
     capitals = (
         [float(args.capital)] if args.capital
@@ -163,8 +163,8 @@ def main() -> int:
         print(format_simulation(basket_name, capital, result))
 
     print(
-        "\n참고: 실효 배치율은 여기서 계산한 값에서 리밸런싱 회전 상한(1일 15%)에 따라\n"
-        "수 거래일에 걸쳐 수렴한다. 자본 결정 후 절차는 docs/PAPER_MONTH1_REVIEW_AND_PLAN.md §3."
+        "\n하루에 사고파는 금액을 총자산의 15%로 묶어 둬서, 이 비중까지 채우는 데 며칠 걸립니다.\n"
+        "금액을 정한 뒤에 할 일은 docs/PAPER_MONTH1_REVIEW_AND_PLAN.md 3장에 있습니다."
     )
     return 0
 

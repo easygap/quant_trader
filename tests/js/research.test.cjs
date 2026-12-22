@@ -65,15 +65,15 @@ test("short history can be compared over20days while60day breadth remains unknow
   r.render({ market: { expected_session: "2026-10-12", benchmark: { as_of: "2026-10-12" }, observations: [short], breadth: [{ cohort: "sector_etfs", eligible: 1, sma60_denominator: 0, above_sma60_count: 0 }] } });
   const html = r.element("researchMetrics").innerHTML;
   assert.match(html, /1 \/ 1/);
-  assert.match(html, /60일 평균선 위<\/span><strong>—/);
+  assert.match(html, /60일선 위 종목<\/span><strong>—/);
   assert.doesNotMatch(html, /0 \/ 1/);
 });
 
 test("past corporate events are shown as results to review, not upcoming events", () => {
   const r = research();
   r.render({ evidence: { entries: [{ title: "earnings", event_at: "2020-10-01T01:00:00Z", event_status: "PASSED" }] } });
-  assert.match(r.element("researchTheses").innerHTML, /지난 이벤트 · 결과 검토/);
-  assert.doesNotMatch(r.element("researchTheses").innerHTML, /예정 이벤트/);
+  assert.match(r.element("researchTheses").innerHTML, /지난 일정, 결과 확인/);
+  assert.doesNotMatch(r.element("researchTheses").innerHTML, /예정된 일정/);
 });
 
 test("a recovered read clears its error but an old report cannot clear a failed collection", async () => {
@@ -91,6 +91,6 @@ test("a recovered read clears its error but an old report cannot clear a failed 
 test("offline replay and configuration changes remain visible", () => {
   const r = research();
   r.render({ market: { status: "stale", replay: true, config_changed: true } });
-  assert.match(r.element("researchStatus").textContent, /오프라인 재현 자료/);
-  assert.match(r.element("researchStatus").textContent, /관찰 설정 변경됨/);
+  assert.match(r.element("researchStatus").textContent, /저장된 시세로 다시 계산한 값/);
+  assert.match(r.element("researchStatus").textContent, /종목 설정이 바뀜/);
 });

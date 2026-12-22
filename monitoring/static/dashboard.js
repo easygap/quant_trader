@@ -233,12 +233,12 @@
   function updateSyncIndicator() {
     if (state.coreStatus === "loading") setSync("loading", "계좌 기록 확인 중");
     else if (state.coreStatus === "error")
-      setSync("error", "계좌 기록 연결 실패");
+      setSync("error", "계좌 기록 불러오기 실패");
     else if (state.runtimeStatus === "error")
-      setSync("partial", "계좌 기록 정상 · 운영 상태 확인 불가");
+      setSync("partial", "계좌 정상 · 운영 상태 확인 불가");
     else if (state.coreStatus === "partial")
-      setSync("partial", "일부 데이터 지연");
-    else setSync("ok", "계좌 기록 연결 정상");
+      setSync("partial", "일부 데이터가 늦음");
+    else setSync("ok", "정상 연결");
     updateDepositAvailability();
   }
   function markCoreSuccess(timestamp) {
@@ -388,7 +388,10 @@
       }
       return d;
     });
+    // 조회 기간보다 먼저 넣은 돈은 원금에만 더한다. 기간 첫날에 적립한 것처럼 표시하면 안 된다.
+    const firstDay = String(sorted[0]?.date || "").slice(0, 10);
     const markers = sortedFlows
+      .filter((f) => koreaDate(f.at) >= firstDay)
       .map((f) => ({
         ...f,
         index: instants.findIndex((at) => at && at >= f.at),
@@ -500,6 +503,7 @@
         item.account_key,
         item.display_name,
         item.is_primary,
+        Object.keys(item.target_weights || {}).length,
       ]),
     );
     if (tabs.dataset.signature !== signature) {
@@ -508,7 +512,7 @@
         baskets
           .map(
             (item) =>
-              `<button type="button" data-account="${escapeHtml(item.account_key)}" aria-pressed="false"><span class="account-icon" aria-hidden="true">${item.is_primary ? "적립" : "주식"}</span><span>${escapeHtml(item.display_name)}<small>${item.is_primary ? "매월 적립하는 계좌" : "국내 대형주 분산 투자"}</small></span><span class="account-check" aria-hidden="true">✓</span></button>`,
+              `<button type="button" data-account="${escapeHtml(item.account_key)}" aria-pressed="false"><span class="account-icon" aria-hidden="true">${item.is_primary ? "적립" : "주식"}</span><span>${escapeHtml(item.display_name)}<small>${item.is_primary ? "매월 적립하는 계좌" : `국내 대형주 ${Object.keys(item.target_weights || {}).length}종목`}</small></span><span class="account-check" aria-hidden="true">✓</span></button>`,
           )
           .join("") || '<p class="loading">등록된 계좌가 없습니다.</p>';
     }
@@ -520,6 +524,10 @@
           String(button.dataset.account === b?.account_key),
         ),
       );
+    if (b && tabs.dataset.selected !== b.account_key) {
+      tabs.dataset.selected = b.account_key;
+      document.dispatchEvent(new CustomEvent("accountchange"));
+    }
     $("overview").setAttribute("aria-busy", String(!state.baskets));
     const snap = b?.snapshot;
     $("overviewDate").textContent = snap
@@ -535,7 +543,7 @@
     const pnl = snap ? Number(snap.total_value) - basePrincipal : null;
     $("overviewPnl").textContent = snap
       ? `원금 대비 ${signedWon(pnl)} (${pct(basePrincipal > 0 ? (pnl / basePrincipal) * 100 : null)})`
-      : "모의투자를 실행하면 자산 기록이 표시됩니다.";
+      : "모의투자를 실행하면 자산 기록이 나옵니다.";
     $("overviewPnl").className = tone(pnl);
     $("overviewPrincipal").textContent = won(b?.principal);
     $("overviewDeposits").textContent = b?.deposits_total
@@ -582,26 +590,29 @@
       return;
     }
     if (!overlay?.enabled) {
-      target.innerHTML = `<div class="risk-scale"><strong>${Math.round((basket.design_fraction || 0) * 100)}%</strong><span>보유 자산 목표 비중</span></div><p class="fine">설정한 비중을 유지합니다. 추세와 낙폭에 따른 자동 축소는 사용하지 않습니다.</p>`;
+      target.innerHTML = `<div class="risk-scale"><strong>${Math.round((basket.design_fraction || 0) * 100)}%</strong><span>고정</span></div><p class="fine">시장이 빠져도 비중을 줄이지 않고 유지하는 계좌입니다.</p>`;
       return;
     }
     const riskWeights = Object.entries(basket.target_weights || {})
       .filter(([symbol]) => symbol !== overlay.defensive_symbol)
       .reduce((sum, [, weight]) => sum + weight, 0);
     const issues = overlay.data_issues || [];
+    const scale = overlay.scale;
+    const cut =
+      !(scale > 0) ? "" : scale < 1 ? `원래 ${((riskWeights / scale) * 100).toFixed(1)}%에서 줄임` : "원래 비중 그대로";
     const trend =
       overlay.trend_below == null
-        ? "판단 기록 확인 필요"
+        ? "판단 기록 없음"
         : overlay.trend_below
-          ? "장기 추세 아래 · 비중 축소"
-          : "장기 추세 기준 유지";
+          ? "추세선 아래, 비중 줄임"
+          : "추세선 위";
     const dd =
       overlay.drawdown_active == null
-        ? "판단 기록 확인 필요"
+        ? "판단 기록 없음"
         : overlay.drawdown_active
-          ? "낙폭 기준 도달 · 비중 축소"
-          : "낙폭 기준 이내";
-    target.innerHTML = `<div class="risk-scale"><strong>${(riskWeights * 100).toFixed(1)}%</strong><span>주식 목표 비중</span></div><dl class="risk-facts"><div><dt>추세 판단</dt><dd>${escapeHtml(trend)}</dd></div><div><dt>손실 관리</dt><dd>${escapeHtml(dd)}</dd></div><div><dt>비중을 줄이면</dt><dd>${overlay.defensive_symbol ? "줄인 금액은 CD금리 ETF에 배분" : "현금으로 보유"}</dd></div></dl>${issues.length ? `<p class="fine warn">${escapeHtml(issues.join(" / "))}</p>` : ""}${overlay.evaluated_at ? `<time datetime="${escapeHtml(overlay.evaluated_at)}">${escapeHtml(fmtDT(overlay.evaluated_at))} 판단</time>` : '<p class="fine">첫 판단 기록을 기다리고 있습니다.</p>'}`;
+          ? "기준보다 많이 빠져 비중 줄임"
+          : "기준 이내";
+    target.innerHTML = `<div class="risk-scale"><strong>${(riskWeights * 100).toFixed(1)}%</strong><span>${cut}</span></div><dl class="risk-facts"><div><dt>추세</dt><dd>${escapeHtml(trend)}</dd></div><div><dt>계좌 낙폭</dt><dd>${escapeHtml(dd)}</dd></div><div><dt>줄인 금액</dt><dd>${overlay.defensive_symbol ? "CD금리 ETF로 보유" : "현금으로 보유"}</dd></div></dl>${issues.length ? `<p class="fine warn">${escapeHtml(issues.join(" / "))}</p>` : ""}${overlay.evaluated_at ? `<time datetime="${escapeHtml(overlay.evaluated_at)}">${escapeHtml(fmtDT(overlay.evaluated_at))} 판단</time>` : '<p class="fine">아직 판단 기록이 없습니다.</p>'}`;
   }
 
   function latestSnapshotDate() {
@@ -661,10 +672,10 @@
 
     if (halt && halt.halted) {
       setDecision({
-        title: "거래가 중지된 상태입니다",
+        title: "거래가 멈춰 있습니다",
         description:
           halt.reason ||
-          "체결과 계좌 기록을 대조하기 전까지 신규 주문이 막혀 있습니다.",
+          "체결 내역과 계좌 기록이 맞는지 확인할 때까지 새 주문은 나가지 않습니다.",
         action: "operations",
         actionLabel: "운영 상태 보기",
       });
@@ -672,9 +683,9 @@
     }
     if (state.coreError) {
       setDecision({
-        title: "계좌 기록을 읽지 못했습니다",
+        title: "계좌 기록을 불러오지 못했습니다",
         description:
-          "화면의 숫자는 마지막으로 성공한 조회 결과입니다. 연결을 확인한 뒤 다시 시도하세요.",
+          "지금 보이는 숫자는 마지막으로 불러온 값입니다. 연결을 확인하고 다시 시도하세요.",
         action: "retry",
         actionLabel: "다시 확인",
       });
@@ -682,16 +693,16 @@
     }
     if (state.runtimeStatus === "loading") {
       setDecision({
-        title: "운영 상태를 확인하고 있습니다",
-        description: "최근 실행 기록과 거래 중지 여부를 조회하고 있습니다.",
+        title: "운영 상태를 확인하는 중입니다",
+        description: "최근 실행 기록과 거래 중지 여부를 불러오고 있습니다.",
       });
       return;
     }
     if (state.runtimeStatus === "error") {
       setDecision({
-        title: "운영 상태를 확인할 수 없습니다",
+        title: "운영 상태를 확인하지 못했습니다",
         description:
-          "거래 중지 여부를 확인할 수 없어 적립금 기록을 잠시 제한했습니다.",
+          "거래가 멈췄는지 알 수 없어 적립금 기록을 잠시 막아 뒀습니다.",
         action: "retry",
         actionLabel: "다시 확인",
       });
@@ -701,19 +712,19 @@
       setDecision({
         title: "첫 모의투자 계좌를 켜 주세요",
         description:
-          "config/baskets.yaml에서 계좌를 활성화하고 모의투자를 한 번 실행하면 첫 기록이 생깁니다.",
+          "config/baskets.yaml에서 계좌를 켜고 모의투자를 한 번 실행하면 첫 기록이 남습니다.",
         action: "portfolio",
-        actionLabel: "포트폴리오 보기",
+        actionLabel: "보유 종목 보기",
       });
       return;
     }
     if (baskets && baskets.length && !latest) {
       setDecision({
-        title: "첫 자산 기록을 기다리고 있습니다",
+        title: "아직 자산 기록이 없습니다",
         description:
-          "모의투자를 한 번 실행하면 투자원금, 총자산, 수익률이 분리되어 보입니다.",
+          "모의투자를 한 번 실행하면 투자원금, 총자산, 수익률이 나옵니다.",
         action: "portfolio",
-        actionLabel: "포트폴리오 보기",
+        actionLabel: "보유 종목 보기",
       });
       return;
     }
@@ -728,7 +739,7 @@
       );
       setDecision({
         title: `자산 기록이 ${worst.missed_trading_days}거래일 빠졌습니다`,
-        description: `${worst.display_name || worst.basket}의 마지막 기록은 ${fmtLong(worst.snapshot?.date)}입니다. 자동매매가 제대로 실행됐는지 운영 상태부터 확인하세요.`,
+        description: `${worst.display_name || worst.basket}의 마지막 기록은 ${fmtLong(worst.snapshot?.date)}입니다. 자동매매가 돌았는지 운영 상태부터 확인하세요.`,
         action: "operations",
         actionLabel: "운영 상태 보기",
       });
@@ -738,36 +749,52 @@
       setDecision({
         title: "장이 열려 있는데 자동매매가 멈춰 있습니다",
         description:
-          "스케줄러가 한 시간 넘게 실행되지 않았습니다. 운영 상태를 확인하세요.",
+          "스케줄러가 한 시간 넘게 돌지 않았습니다. 운영 상태를 확인하세요.",
         action: "operations",
         actionLabel: "운영 상태 보기",
       });
       return;
     }
+    const late = (state.todos || []).filter((todo) => todo.state === "overdue");
+    if (late.length) {
+      setDecision({
+        title: late.length > 1 ? `기한 지난 할 일이 ${late.length}건 있습니다` : late[0].title,
+        description: late.length > 1 ? late.map((todo) => todo.title).join(" / ") : late[0].detail,
+        action: "todo",
+        actionLabel: "할 일 보기",
+      });
+      return;
+    }
     if (issues.length) {
       setDecision({
-        title: `확인이 필요한 항목이 ${issues.length}건 있습니다`,
+        title: `확인할 것이 ${issues.length}건 있습니다`,
         description: issues[0],
         action: "review",
-        actionLabel: "검토 항목 보기",
+        actionLabel: "내용 보기",
       });
       return;
     }
     if (contributionIssues.length) {
-      setDecision({ title: "지난 적립 계획의 금액을 확인해 주세요", description: contributionIssues.join(" · "), action: "portfolio", actionLabel: "적립 기록 보기" });
+      const saved = (state.todos || []).find((todo) => todo.id === `deposit:${primary.account_key}`);
+      setDecision({
+        title: "지난 적립금이 기록에서 빠져 있습니다",
+        description: saved ? `${saved.title}. ${saved.detail}` : contributionIssues.join(". "),
+        action: "portfolio",
+        actionLabel: "적립 기록 보기",
+      });
       return;
     }
     if (allocationIssues.length) {
-      setDecision({ title: primary?.allocation?.status === "UNKNOWN" ? "자산별 평가 자료를 기다리고 있습니다" : "자산별 비중이 목표에서 벗어났습니다",
+      setDecision({ title: primary?.allocation?.status === "UNKNOWN" ? "종목별 평가 기록이 아직 없습니다" : "자산 비중이 목표와 벌어졌습니다",
         description: [...allocationIssues, ...(primary?.plan_diagnostics || []).map(d => `${d.symbol}: ${d.reason}`)].join(" · "),
-        action: "portfolio", actionLabel: "포트폴리오 보기" });
+        action: "portfolio", actionLabel: "보유 종목 보기" });
       return;
     }
     if (contribution === "unknown") {
       setDecision({
-        title: "적립금 기록을 확인할 수 없습니다",
+        title: "적립금 기록을 불러오지 못했습니다",
         description:
-          "조회가 끝나기 전에는 같은 적립금을 두 번 기록하지 않도록 기다려 주세요.",
+          "같은 적립금을 두 번 기록할 수 있으니 기록을 불러온 뒤에 입력해 주세요.",
         action: "retry",
         actionLabel: "다시 확인",
       });
@@ -776,7 +803,7 @@
     if (contribution === "empty" || contribution === "partial") {
       const planned = Number(primary.contribution_plan?.amount || 0);
       setDecision({
-        title: contribution === "partial" ? "이번 달 적립 계획의 일부만 기록됐습니다" : "이번 달 적립금 기록이 없습니다",
+        title: contribution === "partial" ? "이번 달 적립금이 일부만 기록됐습니다" : "이번 달 적립금 기록이 없습니다",
         description: `${planned > 0 ? `매월 ${compactWon(planned)}을 적립하는 계좌입니다. ` : ""}${state.mode === "live" ? "입금을 마쳤다면 같은 금액을 기록해 주세요." : "추가할 모의투자금을 기록해 주세요."}`,
         action: "deposit",
         actionLabel: "적립금 기록",
@@ -787,29 +814,39 @@
       setDecision({
         title: "검증 결과를 불러오지 못했습니다",
         description:
-          "계좌 기록은 정상입니다. 모의투자 검증 결과만 불러오지 못했으니 잠시 후 다시 확인하세요.",
+          "계좌 기록은 정상입니다. 검증 결과만 못 불러왔으니 잠시 후 다시 확인하세요.",
       });
       return;
     }
     if (state.evaluationsStatus !== "ready") {
       setDecision({
-        title: "검증 결과를 확인하고 있습니다",
-        description: "계좌 기록은 정상입니다. 모의투자 검증 결과를 불러오는 중입니다.",
+        title: "검증 결과를 불러오는 중입니다",
+        description: "계좌 기록은 정상입니다.",
       });
       return;
     }
     if (reviewNote) {
       setDecision({
-        title: "새 운용 규칙을 검증하고 있습니다",
+        title: "바뀐 규칙을 검증하는 중입니다",
         description: reviewNote,
         action: "review",
-        actionLabel: "검토 항목 보기",
+        actionLabel: "내용 보기",
+      });
+      return;
+    }
+    const next = (state.todos || []).find((todo) => todo.due);
+    if (next) {
+      setDecision({
+        title: next.title,
+        description: `${fmtMD(next.due)}까지입니다. 급한 일은 없습니다.`,
+        action: "todo",
+        actionLabel: "할 일 보기",
       });
       return;
     }
     setDecision({
-      title: "현재 확인할 항목이 없습니다",
-      description: "최근 계좌 기록과 자동매매 상태가 정상입니다.",
+      title: "지금은 확인할 것이 없습니다",
+      description: "계좌 기록과 자동매매 모두 정상입니다.",
     });
   }
 
@@ -870,7 +907,7 @@
         : holdingsValue - holdingsCost;
     return `<div class="table-scroll" tabindex="0" role="region" aria-label="${escapeHtml(basket.display_name)} 보유 종목"><table class="holdings">
       <caption>${escapeHtml(basket.display_name)} 보유 종목과 비중</caption>
-      <thead><tr><th scope="col">종목</th><th scope="col" class="num">수량</th><th scope="col" class="num">평단가</th><th scope="col" class="num">매입금액</th><th scope="col">매입 비중</th><th scope="col">시장가격 비중</th><th scope="col">목표 비중</th></tr></thead>
+      <thead><tr><th scope="col">종목</th><th scope="col" class="num">수량</th><th scope="col" class="num">평단가</th><th scope="col" class="num">매입금액</th><th scope="col">매입 비중</th><th scope="col">평가 비중</th><th scope="col">목표 비중</th></tr></thead>
       <tbody>${rows
         .map(
           (r) => `<tr>
@@ -886,19 +923,26 @@
         .join("")}</tbody>
       <tfoot><tr><td colspan="7">보유분 평가금액 ${won(holdingsValue)} · 매입금액 ${won(holdingsCost)} · 평가손익 <span class="${tone(holdingsPnl)}">${signedWon(holdingsPnl)}</span>${holdingsCost && holdingsPnl != null ? ` (${pct((holdingsPnl / holdingsCost) * 100)})` : ""}</td></tr></tfoot>
     </table></div>
-    <p class="fine">시장가격 비중은 마지막 평가의 가격·수량 기준입니다. 가격 기록이 없거나 이후 수량이 바뀌면 —로 표시합니다.</p>`;
+    <p class="fine">평가 비중은 마지막으로 기록한 가격과 수량으로 계산합니다. 가격 기록이 없거나 그 뒤 수량이 바뀌었으면 —로 나옵니다.</p>`;
   }
 
   function renderBasketTracks(data) {
     const baskets = (data && data.baskets) || [];
+    const unnamed = !state.baskets?.length;
     state.baskets = baskets;
+    // 검증 결과가 계좌 목록보다 먼저 도착하면 내부 이름으로 그려져 있다. 이름을 알게 됐으니 다시 그린다.
+    if (unnamed && baskets.length && state.evaluations) renderEvaluations(state.evaluations);
     el.basketTracks.setAttribute("aria-busy", "false");
+    const modeBefore = state.mode;
     setMode(data && data.mode);
+    // 자동매매 상태가 먼저 도착하면 모의투자인지, 언제 기록했는지 모르는 채로 그려진다. 알게 됐으니 다시 그린다.
+    if (state.runtime && (state.mode !== modeBefore || (unnamed && baskets.length)))
+      renderRuntime(state.runtime);
     markCoreSuccess(data && data.timestamp);
 
     if (!baskets.length) {
       el.basketTracks.innerHTML =
-        '<div class="empty"><strong>활성화된 계좌가 없습니다.</strong><span>config/baskets.yaml에서 모의투자 계좌를 먼저 켜 주세요.</span></div>';
+        '<div class="empty"><strong>켜 둔 계좌가 없습니다.</strong><span>config/baskets.yaml에서 모의투자 계좌를 먼저 켜 주세요.</span></div>';
       el.portfolioAsOf.textContent = "기준일 없음";
       el.portfolioAsOf.dateTime = "";
       updateOverview();
@@ -932,16 +976,16 @@
         const plan = b.contribution_plan || {};
         const kind = primary
           ? `<b>주력</b>${plan.enabled && Number(plan.amount) > 0 ? ` · 매월 ${won(plan.amount)} 적립` : ""}`
-          : `<b>관찰</b> · ${escapeHtml(b.purpose || "장기 관찰용")}`;
+          : `<b>${escapeHtml(b.purpose || "장기 관찰용")}</b>`;
         const flows = state.flows.get(b.basket) || [];
         const latestFlow = flows[0];
         const flowState = state.flowStatus.get(b.basket);
         const note =
           gap != null && gap > 1
             ? primary
-              ? `목표보다 ${Math.round(gap)}%p 낮습니다. 1주 단위 매수와 최소 주문금액의 영향을 확인하세요.`
-              : `목표보다 ${Math.round(gap)}%p 낮습니다. 설정한 허용 범위를 벗어나면 비중을 조정합니다.`
-            : "목표 범위 안에서 운용 중입니다.";
+              ? `목표보다 ${Math.round(gap)}%p 낮습니다. 1주 단위와 최소 주문금액 때문에 생긴 차이일 수 있습니다.`
+              : `목표보다 ${Math.round(gap)}%p 낮습니다. 허용 범위를 벗어나면 자동으로 맞춥니다.`
+            : "목표 범위 안에 있습니다.";
         const overlay = b.overlay;
         const baseTarget =
           b.base_stock_fraction == null
@@ -949,7 +993,7 @@
             : Number(b.base_stock_fraction) * 100;
         const overlayLine =
           overlay && overlay.enabled
-            ? `<p class="overlay ${overlay.data_issues && overlay.data_issues.length ? "warn" : ""}"><b>위험 조절</b> ${escapeHtml(overlay.summary || "")}${baseTarget != null && target != null && Math.abs(baseTarget - target) > 0.5 ? ` · 설계 ${Math.round(baseTarget)}% → 적용 ${Math.round(target)}%` : ""}${overlay.evaluated_at ? ` · ${escapeHtml(fmtDT(overlay.evaluated_at))} 판단` : ""}</p>`
+            ? `<p class="overlay ${overlay.data_issues && overlay.data_issues.length ? "warn" : ""}"><b>비중 조절</b> ${escapeHtml(overlay.summary || "")}${baseTarget != null && target != null && Math.abs(baseTarget - target) > 0.5 ? ` · 목표 비중 ${Math.round(baseTarget)}% → ${Math.round(target)}%` : ""}${overlay.evaluated_at ? ` · ${escapeHtml(fmtDT(overlay.evaluated_at))} 판단` : ""}</p>`
             : "";
         const width = deployment == null ? 0 : clamp(deployment, 0, 100);
         return `<article class="track" data-primary="${primary}">
@@ -966,16 +1010,16 @@
           <div class="bar" role="meter" aria-label="${escapeHtml(b.display_name)} 투자 비중" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(width)}"><i style="width:${width}%" data-width="${width}"></i>${target == null ? "" : `<em style="left:${clamp(target, 0, 100)}%" aria-hidden="true"></em>`}</div>
           <p class="note">${escapeHtml(note)}</p>
           ${overlayLine}
-          <p class="fine">평가 ${escapeHtml(fmtDT(b.measurement?.measured_at))} · ${{ intraday: "장중", close: "종가", unverified: "가격 시점 미확인", reconstructed: "복원 추정" }[b.measurement?.kind] || "가격 시점 미확인"}${b.measurement?.quote_dates?.length ? ` · 가격 기준일 ${escapeHtml(b.measurement.quote_dates.join(", "))}` : ""}</p>
-          ${(b.allocation?.assets || []).map(a => `<p class="note">${escapeHtml(a.label)} ${pct(Number(a.actual) * 100)} · 목표 ${pct(Number(a.target) * 100)} · 차이 ${pct(Number(a.gap) * 100)}p</p>`).join("")}
+          <p class="fine">${escapeHtml(fmtDT(b.measurement?.measured_at))} 평가 · ${{ intraday: "장중 가격", close: "종가", unverified: "가격 시각 모름", reconstructed: "나중에 복원한 값" }[b.measurement?.kind] || "가격 시각 모름"}${b.measurement?.quote_dates?.length ? ` · ${escapeHtml(b.measurement.quote_dates.join(", "))} 시세` : ""}</p>
+          ${(b.allocation?.assets || []).map(a => `<p class="note">${escapeHtml(a.label)} ${pct(Number(a.actual) * 100, { sign: false, digits: 1 })}, 목표 ${pct(Number(a.target) * 100, { sign: false, digits: 1 })} (차이 ${pct(Number(a.gap) * 100, { digits: 1 })}p)</p>`).join("")}
           ${(b.allocation?.issues || []).map(s => `<p class="note">${escapeHtml(s)}</p>`).join("")}
           ${(b.plan_diagnostics || []).map(d => `<p class="fine">주문 보류 · ${escapeHtml(d.symbol)}: ${escapeHtml(d.reason)}</p>`).join("")}
           ${(b.contribution_status?.issues || []).map(s => `<p class="flow error">${escapeHtml(s)}</p>`).join("")}
-          <p class="fine">${b.latest_close ? `별도 종가 평가 ${escapeHtml(b.latest_close.date.slice(0, 10))} · ${won(b.latest_close.total_value)} · 누적 ${pct(b.latest_close.cumulative_return)}` : "별도 종가 평가 기록 대기"}</p>
+          <p class="fine">${b.latest_close ? `${fmtMD(b.latest_close.date)} 종가로는 ${won(b.latest_close.total_value)}이고, 종가 기록을 시작한 뒤 수익률은 ${pct(b.latest_close.cumulative_return)}입니다.` : "아직 종가 기록이 없습니다."}</p>
         </div>
         ${holdingsTable(b)}
         ${latestFlow ? `<p class="flow">최근 적립 ${escapeHtml(fmtMD(latestFlow.occurred_at))} · ${escapeHtml(signedWon(latestFlow.amount))}${latestFlow.note ? ` · ${escapeHtml(latestFlow.note)}` : ""}</p>` : ""}
-        ${flowState === "error" ? '<p class="flow error">적립금 기록을 읽지 못했습니다. 다시 확인하기 전까지 새 기록을 추가하지 마세요.</p>' : ""}
+        ${flowState === "error" ? '<p class="flow error">적립금 기록을 불러오지 못했습니다. 다시 확인할 때까지 새로 기록하지 마세요.</p>' : ""}
       </article>`;
       })
       .join("");
@@ -986,7 +1030,7 @@
     el.portfolioAsOf.dateTime = referenceDate || "";
     el.portfolioAsOf.textContent = referenceDate
       ? `${fmtLong(referenceDate)} 기록 기준`
-      : "첫 기록 대기";
+      : "기록 없음";
     updateOverview();
   }
 
@@ -1094,7 +1138,7 @@
     const basket = chartBasket();
     if (!basket) {
       el.chartMaturity.textContent =
-        "이전 기본 계좌는 모의투자 검증과 별개입니다.";
+        "이전 기본 계좌는 모의투자 검증에 들어가지 않습니다.";
       return;
     }
     const evaluation = (state.evaluations || []).find(
@@ -1107,7 +1151,7 @@
     const days = Number(evaluation.progress_days || 0);
     const minimum = Math.max(1, Number(evaluation.min_trading_days || 60));
     if (evaluation.paper_only) {
-      el.chartMaturity.textContent = `운영 기록 ${days}거래일 · 새 규칙 검증 중`;
+      el.chartMaturity.textContent = `기록 ${days}거래일 · 바뀐 규칙 검증 중`;
       return;
     }
     el.chartMaturity.textContent =
@@ -1424,8 +1468,8 @@
     $("historyEvent").textContent = amount
       ? `적립금 ${signedWon(amount)} 기록`
       : i === s.rows.length - 1
-        ? "날짜 눈금을 움직여 기록을 살펴보세요."
-        : "이 날짜의 계좌 기록을 보고 있습니다.";
+        ? "날짜를 움직이면 그날 기록이 나옵니다."
+        : "이날의 계좌 기록입니다.";
     const cursor = $("historyCursor");
     cursor.value = String(i);
     cursor.setAttribute(
@@ -1585,7 +1629,7 @@
       el.chartWrap.hidden = true;
       el.chartEmpty.hidden = false;
       el.chartEmpty.innerHTML =
-        "<strong>선택한 기간에 기록이 없습니다.</strong><span>조회 기간을 넓히거나 모의투자 기록을 확인해 주세요.</span>";
+        "<strong>선택한 기간에 기록이 없습니다.</strong><span>기간을 넓혀 보세요.</span>";
       el.chartSummary.textContent = "선택한 기간에 자산 기록이 없습니다.";
       el.chartRows.innerHTML = "";
       el.monthStrip.innerHTML = "";
@@ -1629,7 +1673,7 @@
       el.chartWrap.hidden = true;
       el.chartEmpty.hidden = false;
       el.chartEmpty.innerHTML =
-        "<strong>선택한 계좌를 불러오는 중입니다.</strong><span>날짜별 성과 기록을 확인하고 있습니다.</span>";
+        "<strong>계좌를 불러오는 중입니다.</strong><span>날짜별 기록을 확인하고 있습니다.</span>";
     }
     try {
       const basket = chartBasket();
@@ -1639,7 +1683,7 @@
           state.flowStatus.get(basket.basket) !== "ready")
       )
         throw new Error(
-          "수익률 계산에 필요한 전체 기록을 확인하지 못했습니다.",
+          "수익률 계산에 필요한 기록을 다 받지 못했습니다.",
         );
       const cached = state.series.get(account);
       // 전체 기록은 갱신 주기에 한 번 읽는다. 기간·계좌 변경 때 같은 데이터를 다시 받지 않는다.
@@ -1663,11 +1707,11 @@
       if (request !== state.chartRequest) return;
       clearChartDetails();
       el.chartSummary.textContent =
-        "성과 기록을 읽지 못했습니다. 운영 영역의 다시 확인을 눌러주세요.";
+        "수익률 기록을 불러오지 못했습니다. 아래 자동매매 상태에서 다시 확인을 눌러 주세요.";
       el.chartWrap.hidden = true;
       el.chartEmpty.hidden = false;
       el.chartEmpty.innerHTML =
-        "<strong>성과 기록을 읽지 못했습니다.</strong><span>계좌 기록은 바뀌지 않았습니다. 연결 상태를 확인해 주세요.</span>";
+        "<strong>수익률 기록을 불러오지 못했습니다.</strong><span>계좌 기록은 그대로입니다. 연결을 확인해 주세요.</span>";
     } finally {
       if (request === state.chartRequest) {
         $("performance").dataset.loading = "false";
@@ -1681,7 +1725,7 @@
   const verdictCopy = {
     PASS_CANDIDATE: ["검토 가능", ""],
     FAIL_REVIEW: ["재점검 필요", "stop"],
-    WAIT: ["관찰 중", "warn"],
+    WAIT: ["검증 중", "warn"],
   };
   function renderEvaluations(evaluations) {
     const items = Array.isArray(evaluations) ? evaluations : [];
@@ -1718,7 +1762,7 @@
         <ul class="review-issues"><li>${escapeHtml(item.error)}</li></ul>
       </div>`;
         }
-        const [copy, cls] = verdictCopy[item.verdict] || ["관찰 중", "warn"];
+        const [copy, cls] = verdictCopy[item.verdict] || ["검증 중", "warn"];
         const issues = (item.issues || []).slice(0, 3);
         const restored = Number(item.reconstructed_days || 0);
         const measured =
@@ -1727,7 +1771,7 @@
             : Math.round(Number(item.measured_coverage) * 100);
         const coverageText =
           coverage == null
-            ? "기록 누락 확인 중"
+            ? "기록 누락 여부 확인 중"
             : coverage >= 100
               ? restored
                 ? `기록 누락 없음 (나중에 채운 ${restored}일 포함, 제때 기록 ${measured}%)`
@@ -1737,12 +1781,12 @@
         <p class="review-name">${escapeHtml(name)}${basket?.is_primary ? " · 주력" : ""}</p>
         <div class="review-progress">
           <div class="bar" role="progressbar" aria-label="${escapeHtml(name)} 검증 진행" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}"><i style="width:${progress}%"></i></div>
-          <p><span>${item.paper_only ? `전체 운영 ${days}거래일` : `${days} / ${minimum} 거래일`}</span><span>${coverageText}</span></p>
+          <p><span>${item.paper_only ? `${days}거래일 운영` : `${days} / ${minimum} 거래일`}</span><span>${coverageText}</span></p>
         </div>
         <p class="verdict ${cls}">${copy}</p>
-        ${item.entry_status ? `<p class="verdict ${item.entry_status.status === "BLOCKED" ? "warn" : ""}">${item.entry_status.status === "BLOCKED" ? "최근 평가 기준 신규 매수 차단" : "주문 직전 진입 조건 재검사"} · ${escapeHtml(fmtDT(item.entry_status.measured_at))}</p>` : ""}
-        <p class="fine">최근 7일 주문 거부 기록 ${item.recent_order_rejections ?? "미확인"}건 · 동일 일자·원인은 중복 제외</p>
-        ${item.rules_window ? `<p class="fine">현재 규칙: ${escapeHtml(item.rules_window.since)}부터 ${Number(item.rules_window.trading_days)} / ${Number(item.rules_window.min_trading_days)}거래일</p>` : ""}
+        ${item.entry_status ? `<p class="verdict ${item.entry_status.status === "BLOCKED" ? "warn" : ""}">${item.entry_status.status === "BLOCKED" ? "신규 매수가 막혀 있습니다" : escapeHtml(item.entry_status.note || "주문하기 직전에 조건을 다시 확인합니다.")} · ${escapeHtml(fmtDT(item.entry_status.measured_at))}</p>` : ""}
+        <p class="fine">최근 7일 주문 거부 ${item.recent_order_rejections == null ? "확인 안 됨" : `${item.recent_order_rejections}건`} (같은 날 같은 이유는 한 번만 셈)</p>
+        ${item.rules_window ? `<p class="fine">지금 규칙으로는 ${escapeHtml(item.rules_window.since)}부터 ${Number(item.rules_window.trading_days)} / ${Number(item.rules_window.min_trading_days)}거래일</p>` : ""}
         ${issues.length ? `<ul class="review-issues">${issues.map((i) => `<li>${escapeHtml(i)}</li>`).join("")}</ul>` : ""}
       </div>`;
       })
@@ -1758,15 +1802,15 @@
   }
   function marketCopy(regime) {
     const v = String(regime || "").toLowerCase();
-    if (v === "bullish") return ["상승 추세", "시장 추세 기준 매수 허용", "ok"];
+    if (v === "bullish") return ["상승 추세", "추세 조건상 매수 가능", "ok"];
     if (v === "bearish")
-      return ["하락 추세", "시장 추세 기준 매수 제한", "warning"];
-    if (v === "caution") return ["주의", "포지션 축소 구간", "warning"];
-    if (v === "disabled") return ["사용 안 함", "시장 추세 판단을 꺼 두었습니다", "info"];
-    return ["확인 불가", "시장 상태 데이터 없음", "warning"];
+      return ["하락 추세", "추세 조건상 매수 제한", "warning"];
+    if (v === "caution") return ["주의", "보유 비중을 줄이는 구간", "warning"];
+    if (v === "disabled") return ["꺼짐", "신호 매매를 쓸 때만 켭니다", "info"];
+    return ["확인 불가", "시장 데이터 없음", "warning"];
   }
   const strategyCopy = (s) =>
-    ({ scoring: "종합 점수형", basket_rebalance: "바스켓 리밸런싱" })[
+    ({ scoring: "종합 점수형", basket_rebalance: "비중 리밸런싱" })[
       String(s || "").toLowerCase()
     ] ||
     s ||
@@ -1793,12 +1837,12 @@
       el.haltGuidance.hidden = true;
       el.runtimeOps.innerHTML = [
         statusRowItem(
-          "거래 안전",
+          "거래 상태",
           "확인 불가",
           "거래 중지 상태를 읽지 못했습니다",
           "warning",
         ),
-        statusRowItem("장 상태", "확인 불가", "최근 데이터 없음", "warning"),
+        statusRowItem("신호용 추세 필터", "확인 불가", "최근 데이터 없음", "warning"),
         statusRowItem("자동매매", "확인 불가", "스케줄러 기록 없음", "warning"),
         statusRowItem("증권사 연결", "확인 불가", "요청 통계 없음", "warning"),
         statusRowItem(
@@ -1809,10 +1853,10 @@
         ),
       ].join("");
       el.runtimeMeta.textContent =
-        "운영 정보를 불러오지 못했습니다. 자산 계좌 기록은 바뀌지 않았습니다.";
+        "운영 정보를 불러오지 못했습니다. 계좌 기록은 그대로입니다.";
       el.statusRow.innerHTML =
         statusItem("거래", "확인 불가", "warning") +
-        statusItem("장 상태", "확인 불가", "warning") +
+        statusItem("신호용 추세 필터", "확인 불가", "warning") +
         statusItem("자동매매", "확인 불가", "warning") +
         statusItem("데이터", "확인 불가", "warning");
       renderSignals(null, null);
@@ -1839,12 +1883,12 @@
       ? "확인 불가"
       : halted
         ? "거래 중지"
-        : "운용 가능";
+        : "정상";
     const haltDetail = !haltKnown
       ? "거래 중지 상태를 읽지 못했습니다"
       : halted
-        ? halt.reason || "운영자 확인 필요"
-        : "거래 중지 없음";
+        ? halt.reason || "직접 확인 필요"
+        : "막힌 거래 없음";
     const haltState = !haltKnown ? "warning" : halted ? "error" : "ok";
     // 자동매매 신선도는 런타임 파일이 아니라 스케줄러 루프의 마지막 성공 시각으로 본다.
     // 수동 리밸런싱 점검만으로도 런타임 파일은 갱신되므로, 그걸 기준으로 삼으면 멈춘 루프가 정상으로 보인다.
@@ -1858,14 +1902,14 @@
     const schedulerUnused = runtime.scheduler_in_use === false;
     const loopFresh = !runtime.scheduler_stale && loopAge != null;
     const autoValue = schedulerUnused
-      ? "사용 안 함"
+      ? "하루 한 번"
       : loopElapsed
         ? loopFresh
           ? "정상"
           : `${formatAge(loopAge)} 실행`
         : "기록 없음";
     const autoDetail = schedulerUnused
-      ? "매매는 평일 오전 10시쯤 한 번 실행됩니다"
+      ? "평일 오전 10시쯤 실행합니다"
       : loopElapsed
         ? `마지막 실행 ${fmtDT(loopLast)} · 루프 ${loopElapsed}`
         : "스케줄러 기록 없음";
@@ -1879,7 +1923,7 @@
         ? statusRowItem(
             "증권사 연결",
             "모의투자",
-            "실계좌 연결 대상 아님",
+            "실계좌에 연결하지 않음",
             "info",
           )
         : statusRowItem(
@@ -1890,24 +1934,38 @@
               : "요청 통계 없음",
             kis && fresh ? "ok" : "warning",
           );
-    const dataState = age == null ? "warning" : age > 30 ? "warning" : "ok";
+    // 하루 한 번 예약 실행만 쓸 때는 스케줄러 파일이 갱신되지 않는다. 그때는 마지막 자산 기록을 본다.
+    const recorded = schedulerUnused ? latestSnapshotDate() : null;
+    const dataValue = recorded ? fmtMD(recorded) : formatAge(age);
+    const dataDetail = recorded
+      ? "마지막 자산 기록"
+      : updatedAt
+        ? fmtDT(updatedAt)
+        : "스케줄러 데이터 없음";
+    const dataState = recorded
+      ? calendarAgeDays(recorded) > 4
+        ? "warning"
+        : "ok"
+      : age == null || age > 30
+        ? "warning"
+        : "ok";
 
     el.runtimeOps.innerHTML =
-      statusRowItem("거래 안전", haltValue, haltDetail, haltState) +
-      statusRowItem("장 상태", market, marketSupport, marketState) +
+      statusRowItem("거래 상태", haltValue, haltDetail, haltState) +
+      statusRowItem("신호용 추세 필터", market, marketSupport, marketState) +
       statusRowItem("자동매매", autoValue, autoDetail, autoState) +
       kisRow +
       statusRowItem(
         "데이터 갱신",
-        formatAge(age),
-        updatedAt ? fmtDT(updatedAt) : "스케줄러 데이터 없음",
+        dataValue,
+        dataDetail,
         dataState,
       );
     el.statusRow.innerHTML =
       statusItem("거래", haltValue, haltState) +
-      statusItem("장 상태", market, marketState) +
+      statusItem("신호용 추세 필터", market, marketState) +
       statusItem("자동매매", autoValue, autoState) +
-      statusItem("데이터", formatAge(age), dataState);
+      statusItem("데이터", dataValue, dataState);
 
     const meta = [];
     if (runtime.strategy) meta.push(`전략 ${strategyCopy(runtime.strategy)}`);
@@ -1916,7 +1974,7 @@
     el.haltGuidance.hidden = !halted;
     if (halted)
       $("haltGuidanceReason").textContent =
-        halt.reason || "신규 매수는 직접 해제하기 전까지 막혀 있습니다.";
+        halt.reason || "직접 풀기 전까지 신규 매수는 막혀 있습니다.";
     renderSignals(runtime.signals_today, runtime.signals_date);
     renderWsGap(runtime);
     renderDecision();
@@ -1941,8 +1999,8 @@
     empty.hidden = Boolean(rows.length);
     error.hidden = true;
     empty.textContent = isToday
-      ? "오늘 생성된 신호가 없습니다. "
-      : `오늘 생성된 신호가 없습니다. 마지막 신호는 ${fmtLong(signalsDate)}입니다.`;
+      ? "오늘 나온 신호가 없습니다. "
+      : `오늘 나온 신호가 없습니다. 마지막 신호는 ${fmtLong(signalsDate)}입니다.`;
     $("signalRows").innerHTML = rows
       .map(
         (s) => `<tr>
@@ -1966,7 +2024,7 @@
       summary.innerHTML = statusRowItem(
         "웹소켓",
         "정보 없음",
-        "스케줄러 기록 대기",
+        "스케줄러 기록 없음",
         "warning",
       );
       table.hidden = true;
@@ -2068,8 +2126,8 @@
     if (!d) return;
     d.textContent =
       state.mode === "live"
-        ? "실제 계좌에 입금이 끝난 뒤 같은 금액을 기록하세요. 주문은 나가지 않고 실전 성과 계산에만 반영됩니다."
-        : "모의투자 계좌에 추가할 적립금을 입력하세요. 실제 은행 계좌에서 돈이 이동하지 않습니다.";
+        ? "실제 계좌에 입금한 뒤 같은 금액을 기록하세요. 주문은 나가지 않고 실전 수익률 계산에만 씁니다."
+        : "모의투자 계좌에 추가할 적립금을 입력하세요. 실제 돈이 빠져나가지는 않습니다.";
     $("amountHelp").textContent =
       state.mode === "live"
         ? "실제 입금액과 같은 금액을 입력하세요."
@@ -2092,7 +2150,7 @@
   }
   function openDeposit() {
     if (!canRecordDeposit()) {
-      showToast("계좌 기록과 거래 상태를 먼저 다시 확인하세요.", "error");
+      showToast("계좌 기록과 거래 상태부터 다시 확인하세요.", "error");
       return;
     }
     resetDepositForm();
@@ -2238,11 +2296,11 @@
     }).then(renderLegacy);
     const results = await Promise.allSettled([basketTask, legacyTask]);
     if (results[0].status === "rejected") {
-      state.coreError = results[0].reason || new Error("바스켓 조회 실패");
+      state.coreError = results[0].reason || new Error("계좌 조회 실패");
       state.coreStatus = "error";
       el.basketTracks.setAttribute("aria-busy", "false");
       el.basketTracks.innerHTML =
-        '<div class="empty"><strong>포트폴리오를 불러오지 못했습니다.</strong><span>이전 화면의 숫자는 최신이 아닐 수 있습니다.</span></div>';
+        '<div class="empty"><strong>보유 종목을 불러오지 못했습니다.</strong><span>지금 보이는 숫자는 최신이 아닐 수 있습니다.</span></div>';
     } else if (
       results.some((r) => r.status === "rejected") ||
       state.flowError ||
@@ -2281,7 +2339,7 @@
         state.evaluationsStatus = "error";
         el.basketEval.setAttribute("aria-busy", "false");
         el.basketEval.innerHTML =
-          '<p class="loading">검증 상태를 불러오지 못했습니다. 잠시 후 다시 확인하세요.</p>';
+          '<p class="loading">검증 결과를 불러오지 못했습니다. 잠시 후 다시 확인하세요.</p>';
         renderDecision();
       });
     const runtimeTask = fetchJson("/api/runtime", {
@@ -2343,6 +2401,10 @@
   }
 
   function wireEvents() {
+    document.addEventListener("deskready", (event) => {
+      state.todos = event.detail.todos;
+      renderDecision();
+    });
     $("accountTabs").addEventListener("click", (event) => {
       const button = event.target.closest("button[data-account]");
       if (!button) return;
@@ -2433,7 +2495,7 @@
       event.preventDefault();
       if (!canRecordDeposit()) {
         showDepositError(
-          "계좌 기록과 거래 상태를 최신으로 확인한 뒤 다시 시도하세요.",
+          "계좌 기록과 거래 상태를 새로 불러온 뒤 다시 시도하세요.",
         );
         updateDepositAvailability();
         return;

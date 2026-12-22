@@ -178,6 +178,12 @@ class TradingHours:
 
         return True
 
+    def _hours(self, dt: datetime):
+        """그날의 정규장 시각. 새해 첫 거래일·수능일처럼 늦게 여는 날은 거래소 공지를 따른다."""
+        from core.krx_session import krx_session_hours
+
+        return krx_session_hours(dt, regular_open=self.market_open, regular_close=self.market_close)
+
     def is_market_open(self, dt: datetime = None) -> bool:
         """
         현재 장이 열려있는지 확인
@@ -190,8 +196,8 @@ class TradingHours:
         if not self.is_trading_day(dt):
             return False
 
-        current_time = dt.time()
-        return self.market_open <= current_time <= self.market_close
+        hours = self._hours(dt)
+        return hours.open_at.time() <= dt.time() <= hours.close_at.time()
 
     def is_pre_market(self, dt: datetime = None) -> bool:
         """장전 준비 시간인지 확인"""
@@ -200,8 +206,7 @@ class TradingHours:
         if not self.is_trading_day(dt):
             return False
 
-        current_time = dt.time()
-        return self.pre_market <= current_time < self.market_open
+        return self.pre_market <= dt.time() < self._hours(dt).open_at.time()
 
     def can_place_order(self, dt: datetime = None) -> dict:
         """
@@ -218,10 +223,11 @@ class TradingHours:
 
         if not self.is_market_open(dt):
             current = dt.strftime("%H:%M")
+            hours = self._hours(dt)
             return {
                 "allowed": False,
                 "reason": f"장 운영 시간 외 (현재: {current}, "
-                          f"장: {self.market_open}~{self.market_close})",
+                          f"장: {hours.open_at.time()}~{hours.close_at.time()})",
             }
 
         return {"allowed": True, "reason": ""}

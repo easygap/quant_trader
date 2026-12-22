@@ -586,24 +586,24 @@ async def handle_api_deposit(request: web.Request) -> web.Response:
     """적립금 기록. 커스텀 헤더로 cross-site 브라우저 요청을 차단한다."""
     if not _is_local_origin(request):
         return web.json_response(
-            {"ok": False, "error": "이 컴퓨터에서 연 대시보드에서만 기록할 수 있습니다"},
+            {"ok": False, "error": "이 컴퓨터에서 연 화면에서만 기록할 수 있습니다"},
             status=403,
         )
     if request.headers.get("X-Requested-With") != "quant-dashboard":
         return web.json_response(
-            {"ok": False, "error": "대시보드 외 요청 차단(CSRF 방어)"},
+            {"ok": False, "error": "이 화면에서 보낸 요청이 아니라서 막았습니다"},
             status=403,
         )
     request_id = str(request.headers.get("Idempotency-Key") or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{15,63}", request_id):
         return web.json_response(
-            {"ok": False, "error": "유효한 입금 요청 키가 필요합니다"}, status=400
+            {"ok": False, "error": "입금 요청 키가 올바르지 않습니다"}, status=400
         )
     try:
         body = await request.json()
     except Exception:
         return web.json_response(
-            {"ok": False, "error": "JSON 본문이 필요합니다"}, status=400
+            {"ok": False, "error": "요청 형식이 올바르지 않습니다"}, status=400
         )
 
     try:
@@ -708,7 +708,7 @@ async def handle_api_runtime(request: web.Request) -> web.Response:
         return web.json_response(data)
     except Exception as exc:
         return _api_error(
-            "API /api/runtime 오류", exc, "안전 상태를 불러오지 못했습니다"
+            "API /api/runtime 오류", exc, "거래 상태를 불러오지 못했습니다"
         )
 
 
@@ -723,7 +723,7 @@ async def handle_api_snapshots(request: web.Request) -> web.Response:
         )
     except Exception as exc:
         return _api_error(
-            "API /api/snapshots 오류", exc, "성과 기록을 불러오지 못했습니다"
+            "API /api/snapshots 오류", exc, "수익률 기록을 불러오지 못했습니다"
         )
 
 
@@ -746,7 +746,7 @@ async def handle_api_basket_evaluation(request: web.Request) -> web.Response:
             except Exception as exc:
                 # 한 계좌의 실패가 다른 계좌의 판정까지 가리지 않게 따로 남긴다
                 logger.warning("바스켓 '{}' 검증 상태 조회 실패: {}", name, exc)
-                evaluations.append({"basket": name, "error": "검증 상태를 확인할 수 없습니다"})
+                evaluations.append({"basket": name, "error": "검증 결과를 확인하지 못했습니다"})
                 continue
             evaluations.append(
                 {
@@ -777,7 +777,7 @@ async def handle_api_basket_evaluation(request: web.Request) -> web.Response:
         return _api_error(
             "API /api/basket_evaluation 오류",
             exc,
-            "모의 운용 검증 상태를 불러오지 못했습니다",
+            "모의투자 검증 결과를 불러오지 못했습니다",
         )
 
 

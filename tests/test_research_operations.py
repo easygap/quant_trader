@@ -5,6 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 from core import research_operations as ops
 
+JOBS = len(ops.COMMANDS)
+
 
 def configure(monkeypatch):
     monkeypatch.delenv("QUANT_RESEARCH_AUTOMATION_DISABLED", raising=False)
@@ -27,14 +29,14 @@ def test_daily_run_persists_and_duplicate_does_not_refetch(monkeypatch, tmp_path
     monkeypatch.setattr(ops.subprocess, "run", run)
     assert ops.run_research_operations(output_dir=tmp_path)["status"] == "completed"
     assert ops.run_research_operations(output_dir=tmp_path)["skipped"] == "already_collected_period"
-    assert run.call_count == 3
+    assert run.call_count == JOBS
     assert len(list((tmp_path / "runs").glob("*.json"))) == 1
     assert all(c.kwargs["timeout"] <= 300 and c.kwargs["stdout"] == subprocess.DEVNULL for c in run.call_args_list)
 
 
 def test_failure_continues_remaining_jobs_without_false_health(monkeypatch, tmp_path):
     configure(monkeypatch)
-    run = Mock(side_effect=[subprocess.TimeoutExpired("provider", 1), SimpleNamespace(returncode=0), SimpleNamespace(returncode=0)])
+    run = Mock(side_effect=[subprocess.TimeoutExpired("provider", 1)] + [SimpleNamespace(returncode=0)] * (JOBS - 1))
     monkeypatch.setattr(ops.subprocess, "run", run)
     monkeypatch.setattr(ops, "_data_status", lambda name: "unavailable" if name == "intelligence" else "collecting")
     report = ops.run_research_operations(output_dir=tmp_path)
@@ -43,7 +45,7 @@ def test_failure_continues_remaining_jobs_without_false_health(monkeypatch, tmp_
     assert report["jobs"]["intelligence"]["status"] == "attention"
     assert report["jobs"]["paper_validation"]["status"] == "completed"
     assert ops.run_research_operations(output_dir=tmp_path)["skipped"] == "retry_backoff"
-    assert run.call_count == 3
+    assert run.call_count == JOBS
 
 
 def test_killed_child_is_visible_and_read_does_not_create_files(tmp_path):
@@ -151,7 +153,7 @@ def test_morning_success_never_suppresses_settled_close_phase(monkeypatch, tmp_p
     assert second["status"] == "completed"
     assert second["jobs"]["market"]["reused"] is True
     assert not second["jobs"]["paper_validation"].get("reused")
-    assert run.call_count == 5  # Valid T-1 prices reused, disclosures and paper rerun.
+    assert run.call_count == 2 * JOBS - 1  # Valid T-1 prices reused, everything else rerun.
     assert ops.run_research_operations(output_dir=tmp_path)["skipped"] == "already_collected_period"
 
 
@@ -166,7 +168,7 @@ def test_phase_change_bypasses_previous_phase_retry_backoff(monkeypatch, tmp_pat
     report = ops.run_research_operations(output_dir=tmp_path)
     assert "skipped" not in report
     assert report["jobs"]["paper_validation"]["status"] == "completed"
-    assert run.call_count == 5
+    assert run.call_count == 2 * JOBS - 1
 
 
 def test_partial_dart_retry_reuses_healthy_jobs_and_does_not_block_paper(monkeypatch, tmp_path):
@@ -182,7 +184,7 @@ def test_partial_dart_retry_reuses_healthy_jobs_and_does_not_block_paper(monkeyp
     assert result["status"] == "attention"
     assert result["jobs"]["market"]["reused"] is True
     assert result["jobs"]["paper_validation"]["reused"] is True
-    assert run.call_count == 4
+    assert run.call_count == JOBS + 1
 
 
 def test_forced_close_retry_reassesses_paper_without_reloading_valid_market(monkeypatch, tmp_path):
@@ -194,7 +196,7 @@ def test_forced_close_retry_reassesses_paper_without_reloading_valid_market(monk
     second = ops.run_research_operations(output_dir=tmp_path, force=True)
     assert second["jobs"]["market"]["reused"] is True
     assert not second["jobs"]["paper_validation"].get("reused")
-    assert run.call_count == 5
+    assert run.call_count == 2 * JOBS - 1
 
 
 def test_weekend_elapsed_hours_do_not_expire_completed_session(monkeypatch, tmp_path):
@@ -232,4 +234,26 @@ def test_changed_child_evidence_does_not_skip_already_completed_period(monkeypat
     result = ops.run_research_operations(output_dir=tmp_path)
     assert "skipped" not in result
     assert not result["jobs"]["market"].get("reused")
-    assert run.call_count == 4
+    assert run.call_count == JOBS + 1
+
+
+def test_market_board_with_a_few_gaps_counts_as_collected_but_missing_board_does_not(monkeypatch, tmp_path):
+    configure(monkeypatch)
+    monkeypatch.setattr(ops.subprocess, "run", Mock(return_value=SimpleNamespace(returncode=0)))
+    seen = {"market_board": "partial", "paper_validation": "observing"}
+    monkeypatch.setattr(ops, "_data_status", lambda name: seen.get(name, "ready"))
+    assert ops.run_research_operations(output_dir=tmp_path / "a")["status"] == "completed"
+    seen["market_board"] = "unavailable"
+    report = ops.run_research_operations(output_dir=tmp_path / "b")
+    assert report["jobs"]["market_board"]["status"] == "attention" and report["status"] == "attention"
+    seen["market_board"], seen["market"] = "ready", "partial"          # 다른 자료의 기준은 그대로다
+    assert ops.run_research_operations(output_dir=tmp_path / "c")["jobs"]["market"]["status"] == "attention"
+
+
+def test_every_job_fits_in_the_daily_time_budget():
+    import inspect
+
+    from core import daily_observation
+    jobs = ops._config()["jobs"]
+    assert set(jobs) == set(ops.COMMANDS)
+    assert sum(job["timeout_seconds"] for job in jobs.values()) < 720 and "720" in inspect.getsource(daily_observation)

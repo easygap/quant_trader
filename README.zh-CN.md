@@ -12,21 +12,21 @@
 
 ## 账户与收益
 
-![模拟账户的收益曲线、日期选择，以及立体和平面图表切换](docs/images/readme-walkthrough-20260922.gif)
+![模拟账户的收益曲线、日期选择，以及立体和平面图表切换](docs/images/readme-walkthrough-20261222.gif)
 
-本页所有截图均来自2026年9月22日的模拟交易账户。[查看静态截图](docs/images/readme-account-20260922.png)
+本页所有截图均来自2026年12月22日的模拟交易账户。[查看静态截图](docs/images/readme-account-20261222.png)
 
 投入本金、账户总资产和月度收益率集中显示，追加资金不会被计入投资收益。可以按日期和时间范围查看账户变化。
 
 ## 持仓
 
-![韩国股票持仓数量、平均买入价、当前仓位与目标仓位](docs/images/readme-holdings-20260922.png)
+![韩国股票持仓数量、平均买入价、当前仓位与目标仓位](docs/images/readme-holdings-20261222.png)
 
-持仓表列出各标的的数量、平均买入价，并对比当前仓位与目标仓位。这里的仓位占比按**买入成本**计算；按当前价格计算的持仓市值和浮动盈亏显示在表格下方。
+持仓表列出各标的的数量、平均买入价，并对比当前仓位与目标仓位。仓位占比同时按**买入成本**（`매입 비중`）和最近一次记录的价格（`평가 비중`）显示；持仓市值和浮动盈亏显示在表格下方。
 
 ## 历史记录与CSV导出
 
-![每日账户资产、投入本金、收益率与回撤](docs/images/history-table-20260922.png)
+![每日账户资产、投入本金、收益率与回撤](docs/images/history-table-20261222.png)
 
 每日记录可以直接查看，也可以导出为CSV，用Excel等工具继续整理。表格每页显示100条记录，导出文件包含所选时间范围内的全部记录。
 
@@ -44,14 +44,14 @@
 <details>
 <summary>自动交易状态截图</summary>
 
-![最近运行时间、交易暂停状态与券商连接状态](docs/images/readme-operations-20260922.png)
+![最近运行时间、交易暂停状态与券商连接状态](docs/images/readme-operations-20261222.png)
 
 </details>
 
 <details>
 <summary>手机端显示效果</summary>
 
-<a href="docs/images/dashboard-mobile-20260922.png"><img src="docs/images/readme-mobile-20260922.png" alt="手机屏幕上的账户信息和收益图表" width="300"></a>
+<img src="docs/images/readme-mobile-20261222.png" alt="手机屏幕上的账户信息和收益图表" width="300">
 
 默认地址只能在运行程序的电脑上访问。手机访问需要[单独设置连接方式](docs/zh-CN/GETTING_STARTED.md#从其他设备访问)。
 

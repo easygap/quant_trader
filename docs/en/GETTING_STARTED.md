@@ -91,15 +91,15 @@ The interface is currently in Korean. Amounts are in KRW; all dates and times us
 | **수익률**                          | Time-weighted return, excluding the effect of deposits and withdrawals.                         |
 | **입체** / **평면**                 | Switch between 3D and flat views of the same returns. Ribbon width is not an additional metric. |
 | **최근 날짜**                       | Return to the latest saved date after using the date slider.                                    |
-| **낙폭과 일별 기록 자세히 보기**    | Open the drawdown chart and daily records.                                                      |
+| **낙폭과 일별 기록 보기**        | Open the drawdown chart and daily records.                                                      |
 | **이전 기록** / **다음 기록**       | Move between pages of up to 100 daily records.                                                  |
 | **기록 내려받기**                   | Export all records in the selected period to CSV, not just the current page.                    |
 | **자동매매 상태**                   | View the last run, trading halt status, broker connection, and data updates.                    |
 | **다시 확인**                       | Refresh the status panel.                                                                       |
 
-![Daily records and drawdown in the Korean dashboard](../images/history-table-20260922.png)
+![Daily records and drawdown in the Korean dashboard](../images/history-table-20261222.png)
 
-The holdings table uses purchase-cost weights. Market value and unrealized profit or loss are shown separately below it.
+The holdings table shows weights by purchase cost and by the last recorded price. Market value and unrealized profit or loss are shown separately below it.
 
 ### Add virtual funds
 

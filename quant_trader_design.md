@@ -1390,7 +1390,7 @@ quant_trader/
 
 - [x] **BV50/R50 Paper Trading 개시** — 2026-04-01 시작. 목표 60영업일
 - [x] **Frozen manifest** — BV50/R50, Rotation TP=7%, TS=OFF. 파라미터 동결
-- [x] **일간 운영 로그** — `paper_log.txt`에 Day별 delta 기록 (평가금액, 신호/체결/스킵, fill rate, 경고 판정)
+- [x] **일간 운영 로그** — `paper_log.txt`(2026-12-22 정리, git 기록에 있음)에 Day별 delta 기록 (평가금액, 신호/체결/스킵, fill rate, 경고 판정)
 - [x] **breakout_volume 상태 승격** — `experimental` → `paper_candidate` (BV50/R50 composite paper의 Sleeve A)
 - [x] **Day 2 (2026-04-02)** — 합산 10,082,023원(+0.82%), 무신호 보유일, NORMAL 판정
 

@@ -15,6 +15,11 @@ from core.krx_session import krx_session_hours
 
 KST = ZoneInfo("Asia/Seoul")
 DIRECT_CLOSE_METHOD = "observed_close_to_close_start_period_flows"
+MAX_RECOVERY_SESSIONS = 10  # 이보다 오래된 공백은 되살리지 않는다
+
+
+class CloseNotConfirmed(ValueError):
+    """당일 정규장 종가를 아직 확인하지 못했다. 다음 실행에서 적는다(실행 기록에 이 이름이 이유로 남는다)."""
 
 
 def _local(value):
@@ -24,7 +29,20 @@ def _local(value):
 def _close_lock():
     from core.runtime_lock import process_runtime_lock
     directory = Path(os.environ.get("QUANT_RUNTIME_LOCK_DIR", Path(__file__).resolve().parents[1] / "data"))
-    return process_runtime_lock(directory / ".basket_close_collection.lock", label="바스켓 종가 관측")
+    return process_runtime_lock(directory / ".basket_close_collection.lock", label="계좌 종가 기록")
+
+
+def _session_mark(collector, symbol, day, now):
+    """이 종가를 정규장 종가로 확인했는지. 아직 적으면 안 되면 None.
+
+    종가 기록은 나중에 고칠 수 없는데, 다음 날 아침이면 확정된 값이 나온다. 그래서 당일에 확인하지
+    못한 값은 적지 않고 다음 실행에 맡긴다. 하루가 지나도 확인할 길이 없으면 표시를 남기고 적는다.
+    """
+    check = getattr(collector, "is_regular_close", None)
+    if not callable(check):
+        return {}
+    confirmed = bool(check(symbol, day))
+    return {"regular_close": confirmed} if confirmed or now.date().isoformat() > day else None
 
 
 def finalize_basket_closes(rebalancer, now=None):
@@ -94,11 +112,12 @@ def _finalize_basket_closes(rebalancer, now=None):
             if len(matches) != 1:
                 break
             price = float(df["close"].iloc[matches[0]])
-            if not math.isfinite(price) or price <= 0:
+            mark = _session_mark(rebalancer.data_collector, symbol, day, now)
+            if mark is None or not math.isfinite(price) or price <= 0:
                 break
             holdings.append({"symbol": symbol, "quantity": quantity, "price": price,
                              "quote_date": day, "source": rebalancer.data_collector.get_last_source_info().get("source") or "unknown",
-                             "observed_at": now.isoformat()})
+                             "observed_at": now.isoformat(), **mark})
         else:
             total = cash + sum(p["quantity"] * p["price"] for p in holdings)
             if baseline["total_value"] + flow <= 0:
@@ -195,8 +214,23 @@ def _close_coverage(config, baskets, day):
         return {**result, "status": "unavailable", "reason": "close_ledger_read_failed"}
 
 
+def _missed_sessions(calendar, latest, completed):
+    """마지막 종가 기록 다음부터 마지막 거래일까지, 기록이 없는 거래일(오래된 순).
+
+    컴퓨터가 꺼져 하루를 통째로 놓친 날이다. 종가 기록이 한 번도 없던 계좌는 되살리지 않는다.
+    """
+    if not latest:
+        return []
+    days, day = [], completed
+    while day.date().isoformat() > latest and len(days) < MAX_RECOVERY_SESSIONS:
+        if calendar.is_trading_day(day):
+            days.append(day)
+        day -= timedelta(days=1)
+    return days[::-1]
+
+
 def _collect_one_close(name, basket, config, collector, now, cutoff):
-    """Observe today's close using the actual paper trade/flow ledger at cutoff."""
+    """Value one session's close using the actual paper trade/flow ledger at its cutoff."""
     from database.models import TradeHistory, Position, CashFlow, get_session
     from database.repositories import append_portfolio_valuation, get_portfolio_valuations
 
@@ -256,9 +290,12 @@ def _collect_one_close(name, basket, config, collector, now, cutoff):
         source = (source_info.get("history") or {}).get(symbol) or source_info.get("source")
         if not isinstance(source, str) or not source or source == "unknown":
             raise ValueError("close source unavailable")
+        mark = _session_mark(collector, symbol, day, now)
+        if mark is None:
+            raise CloseNotConfirmed("regular session close not confirmed yet")
         holdings.append({"symbol": symbol, "quantity": quantity,
                          "price": _finite(frame["close"].iloc[matches[0]], positive=True),
-                         "quote_date": day, "source": source, "observed_at": now.isoformat()})
+                         "quote_date": day, "source": source, "observed_at": now.isoformat(), **mark})
     total = cash + sum(row["quantity"] * row["price"] for row in holdings)
     _finite(total, positive=True)
     prior = [row for row in valuations if row["date"][:10] < day]
@@ -290,10 +327,11 @@ def _collect_one_close(name, basket, config, collector, now, cutoff):
 
 
 def collect_basket_closes(config=None, *, now=None, collector_factory=None):
-    """After-close observation only; before settlement inspect presence read-only.
+    """After-close observation; missed sessions are recovered from the ledger, oldest first.
 
-    This intentionally never invents yesterday's inventory from today's holdings.
-    Existing finalize_basket_closes may recover dated genuine intraday baselines.
+    A recovered close never copies today's holdings: quantities and cash replay the
+    trade ledger up to that session's own cutoff, and the capture time stays honest.
+    With nothing missed, a run before settlement only reads presence.
     """
     from config.config_loader import Config
     from core.trading_hours import TradingHours
@@ -315,10 +353,18 @@ def collect_basket_closes(config=None, *, now=None, collector_factory=None):
     from core.basket_rebalancer import BasketRebalancer
     baskets = BasketRebalancer._load_baskets_config()
     report["coverage"] = _close_coverage(config, baskets, completed_day)
-    if not ready:
+    missed = {row["basket"]: _missed_sessions(calendar, row["latest_close_session"],
+                                              observed - timedelta(days=1) if ready else completed)
+              for row in report["coverage"]["baskets"]}
+
+    def before_settlement():
         missing = report["coverage"]["status"] != "complete"
         return {**report, "status": "previous_close_missing" if missing else "awaiting_close",
                 "reason": "last_completed_session_close_missing" if missing else "same_day_final_close_not_available_yet"}
+
+    if not ready and not any(missed.values()):
+        return before_settlement()
+    report["recovered"] = []
     from core.data_collector import DataCollector
     factory = collector_factory or (lambda: DataCollector(config))
     with _close_lock() as acquired:
@@ -327,13 +373,18 @@ def collect_basket_closes(config=None, *, now=None, collector_factory=None):
         for name, basket in baskets.items():
             if basket.get("enabled") is not True:
                 continue
-            try:
-                result = _collect_one_close(name, basket, config, factory(), observed, cutoff)
-            except Exception as exc:
-                result = {"basket": name, "status": "unavailable", "saved": False,
-                          "reason": type(exc).__name__}
-            report["baskets"].append(result)
-    report["rows_saved"] = sum(row["saved"] for row in report["baskets"])
+            cutoffs = [krx_session_hours(day, regular_close=calendar.market_close).close_at for day in missed[name]]
+            for moment in [*cutoffs, *([cutoff] if ready else [])]:
+                try:
+                    result = _collect_one_close(name, basket, config, factory(), observed, moment)
+                except Exception as exc:
+                    result = {"basket": name, "status": "unavailable", "saved": False, "day": moment.date().isoformat(),
+                              "reason": type(exc).__name__}
+                report["baskets" if ready and moment == cutoff else "recovered"].append(result)
+    report["rows_saved"] = sum(row["saved"] for row in report["baskets"] + report["recovered"])
+    if not ready:
+        report["coverage"] = _close_coverage(config, baskets, completed_day)
+        return before_settlement()
     successes = sum(row["status"] in {"recorded", "already_recorded"} for row in report["baskets"])
     report["status"] = "completed" if report["baskets"] and successes == len(report["baskets"]) else ("partial" if successes else "unavailable")
     report["coverage"] = _close_coverage(config, baskets, completed_day)

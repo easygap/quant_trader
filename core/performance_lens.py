@@ -230,47 +230,38 @@ def split_by_regime(
 
 
 def format_regime_line(regime: dict[str, dict[str, Any]]) -> str:
-    """국면 분해를 한 줄 요약으로. 값이 없으면 그 국면은 생략한다."""
+    """오른 날과 내린 날 성적을 한 줄로. 해당하는 날이 없으면 그쪽은 뺀다."""
     parts: list[str] = []
-    # 포착률을 앞세운다 — 이게 행동을 바꾸는 숫자다. 상승 포착이 낮으면 '방어의 대가'가
-    # 크다는 뜻이고, 하락 포착이 높으면 방어가 실제로 작동하지 않는다는 뜻이다.
-    for key, label, verb, move in (
-        ("up", "상승", "따라감", "오를"),
-        ("down", "하락", "맞음", "내릴"),
-    ):
+    # 오른 날 지수를 못 따라가면 방어하느라 놓친 수익이 크다는 뜻이고, 내린 날 지수만큼
+    # 빠지면 방어가 안 되고 있다는 뜻이다.
+    for key, label, share in (("up", "오른 날", "상승분"), ("down", "내린 날", "하락분")):
         r = regime.get(key) or {}
         if not r.get("days"):
             continue
         cap = r.get("capture")
         if cap is None:
-            parts.append(f"{label} {r['days']}일: 지수 무변동")
+            parts.append(f"{label} {r['days']}일: 지수 변동 없음")
             continue
         md, bd = r.get("mine_daily_pct"), r.get("bench_daily_pct")
         if md is not None and bd is not None:
-            parts.append(
-                f"{label} {r['days']}일 포착 {cap * 100:.0f}% "
-                f"(지수가 하루 평균 {bd:+.2f}% {move} 때 {md:+.2f}%)"
-            )
+            parts.append(f"{label} {r['days']}일: 하루 평균 지수 {bd:+.2f}%, 계좌 {md:+.2f}% ({share}의 {cap * 100:.0f}%)")
         else:
-            parts.append(
-                f"{label} {r['days']}일 포착 {cap * 100:.0f}% "
-                f"(지수 {r['bench_pct']:+.1f}% 중 {r['mine_pct']:+.1f}%만 {verb})"
-            )
-    return " · ".join(parts) if parts else "국면 분해 불가(표본 부족)"
+            parts.append(f"{label} {r['days']}일: 지수 {r['bench_pct']:+.1f}%, 계좌 {r['mine_pct']:+.1f}% ({share}의 {cap * 100:.0f}%)")
+    return "\n".join(parts) if parts else "비교할 날짜가 부족합니다"
 
 
 def format_risk_line(metrics: dict[str, Any]) -> str:
-    """리스크 지표를 한 줄 요약으로. 표본 부족이면 그렇다고 말한다."""
+    """위험 지표를 한 줄로. 기록이 부족하면 부족하다고 적는다."""
     n = metrics.get("samples") or 0
     if n < 2:
-        return f"표본 {n}일 — 변동성 산출 불가"
-    parts = [f"연변동성 {metrics['vol_annual_pct']:.1f}%"]
+        return f"기록이 {n}일뿐이라 변동성을 계산할 수 없습니다"
+    parts = [f"변동성 연 {metrics['vol_annual_pct']:.1f}%"]
     if metrics.get("sharpe_annual") is not None:
         # 무위험수익률 0% 기준이다. 백테스트 리포트의 샤프는 금리 3%를 빼고 계산하므로
         # 같은 수익 흐름이면 이 값보다 0.1~0.3 낮게 나온다 — 기준을 적어 둬야 비교 착오가 없다.
         parts.append(f"샤프(금리 0% 기준) {metrics['sharpe_annual']:+.2f}")
     if metrics.get("down_day_ratio") is not None:
-        parts.append(f"하락일 {metrics['down_day_ratio'] * 100:.0f}%")
+        parts.append(f"내린 날 비율 {metrics['down_day_ratio'] * 100:.0f}%")
     if metrics.get("worst_day_pct") is not None:
-        parts.append(f"최악일 {metrics['worst_day_pct']:+.2f}%")
-    return " · ".join(parts) + f" (표본 {n}일)"
+        parts.append(f"하루 최대 손실 {metrics['worst_day_pct']:+.2f}%")
+    return " · ".join(parts) + f" ({n}일 기준)"

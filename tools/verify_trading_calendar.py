@@ -101,7 +101,7 @@ def main() -> int:
     end = date.fromisoformat(args.end) if args.end else date.today()
     start = date.fromisoformat(args.start) if args.start else end - timedelta(days=180)
 
-    print(f"거래일 달력 대조: {start} ~ {end} (기준 {BENCHMARK})")
+    print(f"휴장일 달력 확인: {start} ~ {end} ({BENCHMARK} 지수 기록과 비교)")
     result = compare(start, end)
     if result.get("error"):
         print(f"  ⚠️ {result['error']}")
@@ -109,21 +109,21 @@ def main() -> int:
 
     wo, wc = result["wrong_open"], result["wrong_closed"]
     through = result.get("verified_through")
-    print(f"  평일 {result['checked']}일 확인 (~{through} 까지 — 지수 마지막 봉 기준)")
+    print(f"  평일 {result['checked']}일을 확인했습니다. 지수 기록은 {through}까지 있습니다.")
 
     if wo:
-        print(f"\n  ❌ 거래일로 판정했지만 실제 휴장 ({len(wo)}일) — 커버리지 분모 과대")
+        print(f"\n  ❌ 달력에는 거래일인데 실제로는 쉰 날 {len(wo)}일 (기록률이 실제보다 낮게 나옵니다)")
         for d in wo:
             print(f"       {d} ({_WEEKDAY[d.weekday()]})")
-        print("     → config/holidays.yaml 에 추가하세요.")
+        print("     → config/holidays.yaml에 추가하세요.")
     if wc:
-        print(f"\n  ❌ 휴장으로 판정했지만 실제 개장 ({len(wc)}일) — 진짜 결측이 가려짐")
+        print(f"\n  ❌ 달력에는 휴장일인데 실제로는 열린 날 {len(wc)}일 (기록이 빠져도 알 수 없습니다)")
         for d in wc:
             print(f"       {d} ({_WEEKDAY[d.weekday()]})")
-        print("     → config/holidays.yaml 에서 제거하세요.")
+        print("     → config/holidays.yaml에서 지우세요.")
 
     if not wo and not wc:
-        print("  ✅ 달력과 시장 데이터 일치")
+        print("  ✅ 달력이 실제 거래일과 같습니다")
         return 0
     return 1
 

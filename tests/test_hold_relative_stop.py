@@ -212,7 +212,7 @@ def test_stale_benchmark_defers_relative_stops_and_records_issue(monkeypatch):
     rb, events = _rebalancer(REL, monkeypatch, positions, trades, _bench_frame(), snapshot)
 
     assert rb.plan_risk_exits(prices={"005930": 100_000}) == []
-    assert events and "판단 보류" in events[0][0][1]
+    assert events and "시장 대비 손절을 판단하지 않음" in events[0][0][1]
 
 
 def test_ledger_mismatch_falls_back_to_absolute_for_that_symbol(monkeypatch):

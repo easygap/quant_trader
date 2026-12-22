@@ -135,9 +135,9 @@ class TestTrendFilter:
         with _patch_snapshots(rb):
             decision = rb.overlay_decision()
         assert decision.scale == pytest.approx(0.5)
-        # 자료가 아예 없으면 '기간 부족'이 아니라 '쓸 수 없음'으로 적는다 — 오래된 자료로
-        # 입력이 비었는데 '200일치 부족'이라고 쓰면 원인을 엉뚱한 데서 찾게 된다(2026-09-23).
-        assert decision.data_issues and "쓸 수 없음" in decision.data_issues[0]
+        # 종가가 아예 없으면 '200일치에 못 미침'이 아니라 '못 받았거나 오래됨'으로 적는다.
+        # 오래된 자료라 비었는데 일수가 모자란다고 쓰면 원인을 엉뚱한 데서 찾게 된다(2026-09-23).
+        assert decision.data_issues and "못 받았거나 오래됨" in decision.data_issues[0]
 
     def test_missing_last_close_cannot_look_like_a_trend_recovery(self):
         save_overlay_state("t", OverlayDecision(scale=0.5, trend_below=True))
@@ -224,7 +224,7 @@ def test_stale_index_cannot_release_defensive_allocation():
     rb.data_collector.fetch_korean_stock = lambda *args: stale
     decision = rb.overlay_decision()
     assert decision.scale == .5 and decision.trend_below is True
-    assert any("필요한 기준일" in issue for issue in decision.data_issues)
+    assert any("기록이 필요함" in issue for issue in decision.data_issues)
     assert decision.source_dates["지수 종가"] == "2020-01-01"
 
 

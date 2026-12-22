@@ -96,7 +96,7 @@ class TestSummarizeBasketDeployment:
         # holdings 2개인데 가격 1개 → ready_to_validate False + 안내
         out = summarize_basket_deployment("kr_test", self._cfg(), [], {"005930": 70000})
         assert out["ready_to_validate"] is False
-        assert any("가격 조회 일부 실패" in s for s in out["next_steps"])
+        assert any("일부 종목 가격을 받지 못했습니다" in s for s in out["next_steps"])
 
     def test_bad_weights_not_ready(self):
         cfg = self._cfg()

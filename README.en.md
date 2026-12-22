@@ -12,21 +12,21 @@ This guide is in English. **The dashboard is currently in Korean**, with amounts
 
 ## Account overview
 
-![Paper portfolio: performance chart, date selection, and 3D and flat views](docs/images/readme-walkthrough-20260922.gif)
+![Paper portfolio: performance chart, date selection, and 3D and flat views](docs/images/readme-walkthrough-20261222.gif)
 
-All screenshots on this page show a paper trading account captured on September 22, 2026. [View the still image](docs/images/readme-account-20260922.png)
+All screenshots on this page show a paper trading account captured on December 22, 2026. [View the still image](docs/images/readme-account-20261222.png)
 
 See your contributions, portfolio value, and monthly returns together. Deposits do not count as investment gains. Select a date or period to review the account's performance over time.
 
 ## Holdings
 
-![Korean stock holdings with share counts, average purchase prices, and current and target weights](docs/images/readme-holdings-20260922.png)
+![Korean stock holdings with share counts, average purchase prices, and current and target weights](docs/images/readme-holdings-20261222.png)
 
-See share counts and average purchase prices, with current and target weights side by side. Weights in this table are based on **purchase cost**; market value and unrealized profit or loss appear below it.
+See share counts and average purchase prices, with current and target weights side by side. The table shows weights by **purchase cost** (`매입 비중`) and by the last recorded price (`평가 비중`). Market value and unrealized profit or loss appear below it.
 
 ## History and CSV export
 
-![Daily portfolio value, contributions, returns, and drawdown](docs/images/history-table-20260922.png)
+![Daily portfolio value, contributions, returns, and drawdown](docs/images/history-table-20261222.png)
 
 Review daily records in the dashboard or export them to CSV for a spreadsheet. The table shows 100 records per page; the export includes every record in the selected period.
 
@@ -44,14 +44,14 @@ The program checks balances and trading limits before placing orders. The status
 <details>
 <summary>Trading status screenshot</summary>
 
-![Last run, trading halt status, and broker connection status](docs/images/readme-operations-20260922.png)
+![Last run, trading halt status, and broker connection status](docs/images/readme-operations-20261222.png)
 
 </details>
 
 <details>
 <summary>Mobile layout</summary>
 
-<a href="docs/images/dashboard-mobile-20260922.png"><img src="docs/images/readme-mobile-20260922.png" alt="Account overview and performance chart on a narrow screen" width="300"></a>
+<img src="docs/images/readme-mobile-20261222.png" alt="Account overview and performance chart on a narrow screen" width="300">
 
 The default address works only on the PC running Nungum. Access from a phone requires a separate connection setup; see the [guide](docs/en/GETTING_STARTED.md#access-from-another-device).
 

@@ -7,7 +7,7 @@
 
 > **2026-10-20 추가**: [투자 방식 조사와 운용 개선](MARKET_RESEARCH_20261020.md). 바스켓 `risk:`에 `stop_basis`(absolute|relative)·`stop_benchmark`·`account_drawdown_guard`(block|delegate), `rebalance:`에 `planner: integer`(종목 5개 이하 정수 수량 조합 계획, `core/integer_allocation.py`)가 생겼다. 주문 직전에 시세 기준일·전일 대비 ±30%를 확인하고(`BasketRebalancer._quote_guard_reason`), 평가 지표에 `money_weighted_return_pct`가 들어간다. 근거: [대형주 손절·낙폭 차단 점검](HOLD_RISK_REVIEW_20261020.md).
 
-> **2026-10-13 추가**: [시장 관찰·투자 가설·연구 후보 검증](INVESTMENT_RESEARCH_20261013.md). `tools/market_research.py`와 `tools/research_evidence.py`는 주문 경로 밖에서 연구 자료를 관리한다. `/api/research`는 저장 자료만 조회하며 `/api/research/refresh`는 시간 제한이 있는 별도 수집 프로세스를 실행한다. 새 canonical 승격에는 `--research-admission-artifact`로 후보·자본·코드·설정·기간·유니버스가 일치하는 연구 근거가 필요하다.
+> **2026-10-13 추가**: [상대강도·투자 아이디어·연구 후보 검증](INVESTMENT_RESEARCH_20261013.md). `tools/market_research.py`와 `tools/research_evidence.py`는 주문과 상관없이 리서치 자료만 다룬다. `/api/research`는 저장된 자료를 읽기만 하고, `/api/research/refresh`는 시간 제한을 두고 수집 프로그램을 따로 띄운다. 새로 canonical 승격을 하려면 `--research-admission-artifact`로 후보·자본·코드·설정·기간·종목군이 맞는 연구 근거를 줘야 한다.
 
 ---
 
@@ -70,7 +70,7 @@
 | **rebalance** | `run_rebalance(args)` | BasketRebalancer (baskets.yaml 기반 목표 비중 vs 실제 비중 드리프트 체크 → 주문 생성·실행). `--basket`, `--dry-run` 옵션 지원. live 실행은 바스켓별 `basket_rebalance:<basket>` 승인 단위로 live gate/account/order tag가 일치해야 한다. **종료 시(비 dry-run) paper 일일 NAV 스냅샷 저장 + DB 일일 백업**(`database.backup_path` 설정 시) — 상시 스케줄러 없이 일일 CLI만으로 트랙레코드 시계열·백업이 쌓인다 |
 | **health** | `run_health_check()` | core.operator_health — 전 전략 runtime state + current_blockers + **바스켓 paper 운영(스냅샷 끊김 감시)**을 단일 verdict(OK/ATTENTION/BLOCKED)로 요약. 반환 코드 0/1/2 |
 | **deploy_check** | `run_deploy_check(args)` | 바스켓 배포 점검 — 계획 주문·예상 비용·회전율·활성화 절차 출력. `--as-of`, `--json` 지원 |
-| **weekly_report** | `run_weekly_report()` | core.weekly_report — 주간 다이제스트 디스코드 발송(주간/누적 성과 · vs KS11 · **귀속 분해(실행/구성 격차)** · 진행률/커버리지 · 주간 이벤트[결측 고유일수·사이클 오류]). 금요일 크론용 |
+| **weekly_report** | `run_weekly_report()` | core.weekly_report — 주간 요약을 디스코드로 보낸다(이번 주·누적 수익률, 코스피·벤치마크 대비, **차이가 난 이유(체결/종목 구성)**, 급락 시나리오, 모의투자 검증 진행, 기록 누락·실행 오류·주문 거부 건수). 금요일에 실행 |
 | **guide** | (인자 없이 실행과 동일) | 사용 가이드 치트시트 출력 후 종료. 시스템 초기화 없음 |
 
 ---
@@ -95,6 +95,8 @@ quant_trader/
 │   ├── strategies.yaml          # indicators, scoring, mean_reversion, trend_following, fundamental_factor, momentum_factor, volatility_condition, ensemble(components)
 │   ├── risk_params.yaml         # backtest_universe, liquidity_filter, 포지션/손절/익절/트레일링/분산/MDD/성과열화/거래비용
 │   ├── baskets.yaml             # 바스켓 포트폴리오 & 리밸런싱 설정 (종목별 목표 비중, drift/weekly/monthly 트리거, 신호 가중). kr_diversified_hold는 2026-06-10부터 paper 운영 중(enabled: true)
+│   ├── market_board.yaml        # 오늘의 시장: 자산·테마 목록과 투자 방식 비교 규칙(2026-12-22 고정, 고치면 기록이 새로 시작)
+│   ├── operations_desk.yaml     # 할 일, 임시 설정, 알려진 문제, 투자 아이디어와 기한. 매매에는 쓰지 않는다
 │   ├── holidays.yaml.example    # 한국 휴장일 예시
 │   ├── holidays.yaml            # --update-holidays 로 자동 갱신
 │   └── us_holidays.yaml         # 미국 휴장일(선택, NYSE 판별 보조)
@@ -134,7 +136,14 @@ quant_trader/
 │   ├── operator_health.py       # 운영 통합 헬스 요약 (전략 runtime + blockers + 바스켓 운영·집계 배치율 → OK/ATTENTION/BLOCKED)
 │   ├── basket_evaluation.py     # 바스켓 paper→live 승격 판정 (60영업일·커버리지·dead-letter·비용 드래그 → WAIT/PASS_CANDIDATE/FAIL_REVIEW) + 리포트 v2 부가필드 + 성과 귀속 분해(실행/구성 격차)
 │   ├── cycle_observability.py   # 일일 사이클 관측성 (CYCLE_START/END/ERROR·SNAPSHOT_* 이벤트 기록, 스냅샷 결측 감지·당일 경보)
-│   ├── weekly_report.py         # 주간 요약 다이제스트 포맷터 (성과·귀속·진행률·주간 이벤트 — --mode weekly_report)
+│   ├── weekly_report.py         # 주간 요약 만들기 (수익률, 차이가 난 이유, 검증 진행, 이번 주 운영. --mode weekly_report)
+│   ├── market_board.py          # 오늘의 시장: 지수 위치·추세·위기 단계·수급·테마·투자 방식 비교. 저장본을 화면과 주간 보고가 읽는다
+│   ├── operations_desk.py       # 할 일과 기한, 비중이 며칠째 벗어났는지, 계좌 상태, 일정
+│   ├── holding_watch.py         # 종목별로 얼마나 더 빠지면 손절인지, 언제부터 다시 살 수 있는지
+│   ├── trade_review.py          # 지난 매매를 이유별로 묶어 한 달·석 달 뒤 결과를 시장과 비교
+│   ├── regular_session.py       # 저녁 거래가 섞인 개별주 일봉을 정규장 값으로 바꿈
+│   ├── http_session.py          # 인증서를 한 번만 읽고 연결을 다시 쓰는 조회 세션
+│   ├── allocation_sim.py        # 자산 배분 모의 계산(비용·과세 포함). 오늘의 시장과 과거 검증이 함께 쓴다
 │   ├── position_lock.py         # threading.RLock (포지션/주문 동시 접근 제어)
 │   └── order_guard.py           # 동일 종목 TTL(기본 600초) 동안 중복 주문 차단
 ├── tools/
@@ -146,6 +155,9 @@ quant_trader/
 │   ├── paper_runtime_status.py         # Paper 실행 상태 모니터링 CLI (액션 옵션 동시 지정 차단)
 │   ├── paper_trade_quality_report.py   # Paper 체결 예상가/갭/슬리피지 품질 리포트
 │   ├── evaluate_and_promote.py         # Canonical 평가 → artifact → 승격 판정 + blocker summary(--blocker-summary/--blocker-summary-check)
+│   ├── market_board.py                 # 오늘의 시장 자료 다시 만들기(--show로 저장본 보기)
+│   ├── fetch_trend_history.py          # 추세추종 검증에 쓰는 장기 자료 만들기
+│   ├── trend_allocation_backtest.py    # 추세추종 백테스트(docs/TREND_TRACK_20261222.md)
 │   ├── research_candidate_sweep.py     # Research-only 후보 sweep → benchmark-aware ranking artifact + 벤치마크 결측 guard
 │   ├── target_weight_rotation_pilot.py # target-weight 후보 전용 paper/pilot adapter + shadow proof
 │   ├── rebuild_paper_runtime.py        # Paper 런타임 재구성
@@ -210,7 +222,7 @@ quant_trader/
 │   ├── test_basket_rebalancer.py       # 바스켓 리밸런서 (설정·비중·드리프트·트리거·주문·실행)
 │   ├── test_us_market_support.py      # 미국 티커·TradingHours NYSE 등
 │   └── test_paper_lifecycle.py        # Full paper lifecycle 테스트 (BUY/SELL/snapshot, 격리 DB)
-├── scripts/                     # 검증·분석 스크립트 (C-4 OOS, C-5 sleeve/필터/TP sweep/rolling WF/paper 리포트)
+├── scripts/                     # 2026년 4월 단기 신호 전략(C-5)의 재현 스크립트. 결과는 BACKTEST_IMPROVEMENT.md에 있다
 ├── deploy/                      # (선택) Oracle Cloud ARM 서버 상시 구동
 │   ├── README.md               # Oracle Cloud Free Tier ARM 배포 가이드
 │   ├── setup.sh                # 시스템 셋업 (Python 3.11, venv, pip install)
@@ -219,6 +231,11 @@ quant_trader/
 │   └── logrotate.conf          # 로그 로테이션 정책 (copytruncate)
 ├── docs/
 │   ├── PROJECT_GUIDE.md         # 본 문서
+│   ├── INVESTMENT_POLICY.md     # 투자 원칙서: 비중·손절·위기 대응·기한과 기록·운영자가 정할 일
+│   ├── OPERATING_PRINCIPLES.md  # 사고를 보고 정한 운영·개발 원칙과 우선순위
+│   ├── MARKET_FLOW_RESEARCH_20261222.md # 시장 흐름과 전문 투자자 매매 방식 조사
+│   ├── TREND_TRACK_20261222.md  # 추세추종 계좌 검증 기준과 결과(탈락)
+│   ├── DESIGN_20260922.md       # 계좌 화면 디자인 기준
 │   ├── BASKET_PAPER_EVALUATION.md # 바스켓 paper→live 승격 기준 정의·근거 (60영업일 평가)
 │   └── BACKTEST_IMPROVEMENT.md  # 백테스트 손익 개선 포인트
 └── reports/                     # 백테스트 txt/html + Paper 운영 산출물
@@ -232,8 +249,9 @@ quant_trader/
     │   ├── pilot_authorizations.jsonl
     │   └── notifier_health.json
     ├── experiment_freeze_pack.md        # 60영업일 실험 동결 기준, hash, 실행 모드
-    ├── daily_ops_checklist.md           # 일일 운영 체크리스트
-    ├── weekly_ops_checklist.md          # 주간 운영 체크리스트
+    ├── daily_ops_checklist.md           # 3~4월 실험의 일일 체크리스트(지금 운영에는 쓰지 않음)
+    ├── weekly_ops_checklist.md          # 3~4월 실험의 주간 체크리스트(지금 운영에는 쓰지 않음)
+    ├── live_guard_requirements.md       # 실전 주문 전에 모두 충족해야 하는 조건
     ├── experiment_stop_conditions.md    # 중단/동결/재개 기준
     ├── paper_modes_explained.md         # signal-only/full paper 모드 차이
     ├── paper_runbook.md                 # Paper 운영 기본 명령

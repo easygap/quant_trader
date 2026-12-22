@@ -31,13 +31,13 @@ class TestSimulateSlotFills:
             HOLDINGS, 10_000_000, 0.8, {"A": 1_000, "B": 1_000}, min_trade_amount=5_000_000,
         )
         assert out["unfillable_count"] == 2
-        assert all("최소거래" in s["reason"] for s in out["slots"])
+        assert all("최소 주문 금액(5,000,000원)" in s["reason"] for s in out["slots"])
 
     def test_missing_price_is_unknown_not_unfillable(self):
         out = simulate_slot_fills(HOLDINGS, 10_000_000, 0.8, {"A": 1_000_000})  # B 가격 없음
         by = {s["symbol"]: s for s in out["slots"]}
         assert by["B"]["unfillable"] is False
-        assert by["B"]["reason"] == "가격 조회 불가"
+        assert by["B"]["reason"] == "가격 조회 실패"
         assert out["unknown_count"] == 1
 
     def test_weights_renormalized(self):
@@ -65,10 +65,10 @@ class TestFormatSimulation:
         out = simulate_slot_fills(HOLDINGS, 10_000_000, 0.8, {"A": 1_000_000, "B": 5_000_000})
         text = format_simulation("kr_x", 10_000_000, out)
         assert "kr_x" in text and "10,000,000" in text
-        assert "미체결 1개" in text
-        assert "총 배치율" in text
+        assert "못 사는 종목 1개" in text
+        assert "주식 비중 40.0% (목표 80%" in text
 
     def test_all_fillable_message(self):
         out = simulate_slot_fills(HOLDINGS, 10_000_000, 0.8, {"A": 1_000_000, "B": 1_000_000})
         text = format_simulation("kr_x", 10_000_000, out)
-        assert "전 슬롯 매수 가능" in text
+        assert "모든 종목을 살 수 있습니다" in text

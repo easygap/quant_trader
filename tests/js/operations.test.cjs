@@ -17,7 +17,7 @@ function panel(fetch) {
 test("missing data and interrupted collection never look healthy", () => {
   const p = panel(); p.render({ operations: { status: "interrupted" }, intelligence: { disclosures: { status: "unavailable" } } });
   assert.match(p.element("operationsStatus").textContent, /수집 중단/);
-  assert.match(p.element("intelligenceSummary").innerHTML, /자료 없음/);
+  assert.match(p.element("intelligenceSummary").innerHTML, /데이터 없음/);
 });
 test("external disclosures are escaped and unsafe links have no anchor", () => {
   const p = panel(); p.render({ intelligence: { disclosures: { records: [{ title: "<script>bad</script>", url: "javascript:alert(1)" }] } } });
@@ -27,7 +27,7 @@ test("external disclosures are escaped and unsafe links have no anchor", () => {
 test("zero new observations and unknown returns stay distinct", () => {
   const p = panel(); p.render({ validation: { cohorts: [{ active: true, basket: "paper", return_observations: 0, minimum_observations: 120 }] } });
   assert.match(p.element("paperValidation").innerHTML, /0 \/ 120거래일/);
-  assert.match(p.element("paperValidation").innerHTML, /수익률 —%/);
+  assert.match(p.element("paperValidation").innerHTML, /수익률 — ·/);
 });
 test("failed reads show a stale warning", async () => {
   const p = panel(async () => ({ ok: false })); await p.load();
@@ -37,8 +37,8 @@ test("failed reads show a stale warning", async () => {
 test("close recording is distinguished from collection and pre-close waiting", () => {
   const p = panel();
   p.render({ daily_observation: { status: "attention", jobs: { close: { status: "awaiting_close" } } } });
-  assert.match(p.element("dailyObservationStatus").textContent, /종가 기록 장마감 종가 대기/);
-  assert.match(p.element("dailyObservationStatus").textContent, /통합 확인 필요/);
+  assert.match(p.element("dailyObservationStatus").textContent, /종가 기록: 장 마감 기다리는 중/);
+  assert.match(p.element("dailyObservationStatus").textContent, /자동 수집 전체: 확인 필요/);
   assert.equal(p.element("dailyObservationStatus").dataset.state, "stale");
 });
 test("provider shares, authentication failure and broker environments are explicit", () => {
@@ -71,11 +71,11 @@ test("cumulative history retains ended versions without inflating current valida
   const p = panel();
   p.render({ validation: { performance_history: [history()], cohorts: [{ active: true, basket: "장기 보유", return_observations: 1, minimum_observations: 120 }] } });
   const html = p.element("paperValidation").innerHTML;
-  assert.match(html, /전체 누적 성과/); assert.match(html, /종가 8개 \/ 수익 구간 7개/);
-  assert.match(html, /입출금 조정 수익률 4.25%/);
+  assert.match(html, /전체 성적/); assert.match(html, /종가 8일치, 하루 수익률 7개/);
+  assert.match(html, /수익률 4\.25%/);
   assert.match(html, /버전 1 · 종료/); assert.match(html, /버전 2 · 현재/);
   assert.match(html, /abcdef1234/); assert.doesNotMatch(html, /abcdef123456789/);
-  assert.match(html, /운용 코드 변경 · 운용 설정 변경/);
+  assert.match(html, /코드 변경 · 계좌 설정 변경/);
   assert.match(html, /1 \/ 120거래일/); assert.doesNotMatch(html, /7 \/ 120거래일/);
 });
 
@@ -83,32 +83,32 @@ test("unverified continuity suppresses aggregate values and shows verified segme
   const p = panel();
   p.render({ validation: { performance_history: [history({ status: "continuity_unverified", performance: { twr_pct: 999 }, coverage: { missing_sessions: ["2026-10-16"], benchmark_missing_sessions: ["2026-10-21"] }, segments: [{ observations: 3, return_observations: 2, performance: { start_date: "2026-10-13", end_date: "2026-10-15", twr_pct: 1.75 } }] })] } });
   const html = p.element("paperValidation").innerHTML;
-  assert.match(html, /전체 기간 연결 미확인/); assert.doesNotMatch(html, /999%/);
-  assert.match(html, /누적 수익률을 보류/); assert.match(html, /연속 구간 1/);
-  assert.match(html, /입출금 조정 수익률 1.75%/);
-  assert.match(html, /종가 결측 1일 · 비교지수 결측 1일/);
+  assert.match(html, /중간에 끊긴 기록 있음/); assert.doesNotMatch(html, /999%/);
+  assert.match(html, /전체 수익률은 계산하지 않았습니다/); assert.match(html, /이어진 기간 1/);
+  assert.match(html, /수익률 1\.75%/);
+  assert.match(html, /빠진 기록: 종가 1일, 지수 1일/);
 });
 
 test("matched comparison displays equal windows and keeps transition separate", () => {
   const p = panel();
   p.render({ validation: { performance_history: [history({ comparisons: [{ before_cohort_id: "old", after_cohort_id: "new", changed_at: "2026-10-21T00:00:00Z", change_reasons: ["code_changed"], transition: { status: "linked", start_date: "2026-10-20", end_date: "2026-10-21", twr_pct: 1.2, benchmark_return_pct: 0.7, excess_return_pct: 0.5 }, matched_window: { status: "observed", intervals: 1, before: { start_date: "2026-10-19", end_date: "2026-10-20", twr_pct: 0.5 }, after: { start_date: "2026-10-21", end_date: "2026-10-22", twr_pct: 1 }, twr_change_pp: 0.5, excess_change_pp: -0.3 } }] })] } });
   const html = p.element("paperValidation").innerHTML;
-  assert.match(html, /버전 1 → 버전 2/); assert.match(html, /변경 경계 구간: 수익률 연결 확인/);
-  assert.match(html, /동일 길이 비교: 관측 성과 · 각 1개 수익 구간/);
+  assert.match(html, /버전 1 → 버전 2/); assert.match(html, /바꾼 날 전후: 이어서 계산함/);
+  assert.match(html, /같은 기간끼리 비교: 비교 가능 · 각각 1일/);
   assert.match(html, /2026-10-19 ~ 2026-10-20/); assert.match(html, /2026-10-21 ~ 2026-10-22/);
-  assert.match(html, /변경 경계 구간 제외/);
-  assert.match(html, /변경 후 − 변경 전: 수익률 0.5%p · 비교지수 대비 차이 -0.3%p/);
-  assert.match(html, /코드 변경의 효과나 우열을 뜻하지 않습니다/);
+  assert.match(html, /바꾼 날은 뺐습니다/);
+  assert.match(html, /바꾸기 전과 비교하면 수익률 0\.5%p, 지수 대비로는 -0\.3%p/);
+  assert.match(html, /코드를 바꾼 효과라고 볼 수는 없습니다/);
 });
 
 test("first observation and disconnected comparisons never turn missing returns into zero", () => {
   const p = panel();
   p.render({ validation: { performance_history: [history({ status: "insufficient_sample", observations: 1, return_observations: 0, performance: null, versions: [], comparisons: [{ transition: { status: "unlinked", twr_pct: 777 }, matched_window: { status: "insufficient_sample", intervals: 0, before: { twr_pct: 888 } } }] })] } });
   const html = p.element("paperValidation").innerHTML;
-  assert.match(html, /입출금 조정 수익률 — · 비교지수 —/);
-  assert.match(html, /변경 경계 구간: 연결 보류/);
-  assert.match(html, /동일 길이 비교: 관측 부족 · 각 0개 수익 구간/);
-  assert.doesNotMatch(html, /777%|888%|입출금 조정 수익률 0%/);
+  assert.match(html, /수익률 — · 지수 —/);
+  assert.match(html, /바꾼 날 전후: 이어서 계산 못 함/);
+  assert.match(html, /같은 기간끼리 비교: 기록 부족 · 각각 0일/);
+  assert.doesNotMatch(html, /777%|888%|수익률 0%/);
 });
 
 test("historical names, dates, reasons and issue text are escaped", () => {
@@ -169,7 +169,7 @@ test("history calculation scope exposes saved limitations with escaped text", ()
     "<script>unsafe</script>"
   ] })] } });
   const html = p.element("paperValidation").innerHTML;
-  assert.match(html, /누적 성과 계산 범위/);
+  assert.match(html, /성적 계산 방법/);
   assert.match(html, /저장 당시 검증된 관측/);
   assert.match(html, /버전 변경 경계의 수익률/);
   assert.match(html, /비용은 기존 TWR에 반영되어 다시 차감하지 않습니다/);

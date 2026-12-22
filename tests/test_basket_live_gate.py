@@ -105,7 +105,7 @@ class TestBasketLiveGate:
 
     def test_missing_basket_name_blocks(self):
         issues = self._run("basket_rebalance")
-        assert any("바스켓 이름" in i for i in issues)
+        assert any("계좌 이름이 없습니다" in i for i in issues)
 
     def test_unknown_basket_blocks(self):
         issues = self._run("basket_rebalance:nonexistent")
@@ -130,7 +130,7 @@ class TestBasketLiveGate:
             issues = check_basket_live_readiness(
                 _config(), "basket_rebalance:kr_diversified_hold"
             )
-        assert any("fail-closed" in i for i in issues)
+        assert any("모의투자 평가를 불러오지 못해 막았습니다" in i for i in issues)
 
 
 class TestGateRouting:

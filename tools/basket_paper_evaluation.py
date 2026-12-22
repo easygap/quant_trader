@@ -20,17 +20,17 @@ from loguru import logger  # noqa: E402
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="바스켓 paper 운영 평가 (승격 판정)")
+    parser = argparse.ArgumentParser(description="모의투자 평가. 실전으로 바꿔도 되는지 볼 때 씁니다.")
     parser.add_argument("--basket", type=str, default=None,
-                        help="평가할 바스켓 이름 (미지정 시 enabled 바스켓 전체를 각각 평가)")
+                        help="계좌 이름. 빼면 켜진 계좌를 하나씩 모두 평가합니다")
     parser.add_argument(
         "--min-days", type=int, default=None,
-        help="필요 운영 영업일 수 (미지정 시 바스켓 설정 promotion.min_trading_days, 기본 60 — 게이트와 동일 기준)",
+        help="채워야 할 거래일 수. 빼면 계좌 설정의 promotion.min_trading_days를 씁니다 (기본 60)",
     )
-    parser.add_argument("--out", type=str, default=None, help="평가 리포트 저장 경로 (Markdown)")
+    parser.add_argument("--out", type=str, default=None, help="평가 결과를 저장할 파일 (Markdown)")
     parser.add_argument(
         "--no-attribution", action="store_true",
-        help="성과 귀속 분해(실행/구성 격차) 생략 — 종목별 시세 조회(네트워크)를 건너뛴다",
+        help="지수와 차이 난 이유는 계산하지 않습니다. 종목별 시세를 받지 않아 빨리 끝납니다",
     )
     args = parser.parse_args()
 

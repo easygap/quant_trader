@@ -279,11 +279,11 @@ def execution_cost_report(*, account_key=None, mode=None, since=None, limit=200,
     path = Path(db_path).resolve()
     report = {"schema_version": 1, "status": "unavailable", "as_of": _now(), "orders": [],
               "summary_by_basis": [], "coverage": {}, "limitations": [
-                  "BUY는 체결가 상승, SELL은 체결가 하락이 양의 비용입니다.",
-                  "기준은 basket_plan/decision 또는 executor_input이며 과거 주문 가격을 소급 추정하지 않습니다.",
-                  "모의 체결과 비용 추정은 실제 브로커 측정과 분리합니다. 체결가에 포함된 슬리피지를 다시 더하지 않습니다.",
-                  "미체결 잔량의 기회비용과 독립적인 주문 도착가격은 수집되지 않아 포함하지 않습니다.",
-                  "latest 상태의 누적 체결량 기준이며 같은 주문의 부분체결/재조회 이벤트를 합산하지 않습니다.",
+                  "플러스면 매수는 기준보다 비싸게, 매도는 기준보다 싸게 체결됐다는 뜻입니다.",
+                  "기준 가격은 매매 계획을 세우거나 주문을 넣을 때의 가격입니다. 예전 주문의 기준 가격을 나중에 추정해 넣지 않습니다.",
+                  "모의 체결과 증권사 체결은 따로 집계합니다. 체결가에 들어 있는 슬리피지를 또 더하지 않습니다.",
+                  "체결되지 않은 수량 때문에 놓친 손익은 넣지 않았습니다. 주문이 도착한 순간의 시장 가격도 기록하지 않습니다.",
+                  "부분 체결은 주문마다 마지막 누적 수량으로 한 번만 셉니다.",
               ]}
     if not path.is_file():
         return {**report, "reason": "database_missing"}

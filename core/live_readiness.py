@@ -39,8 +39,8 @@ def check_basket_live_readiness(config, strategy_name: str) -> list[str]:
     basket_name = parts[1].strip() if len(parts) == 2 else ""
     if not basket_name:
         return [
-            "바스켓 live 승인 단위에 바스켓 이름이 없습니다 — "
-            "'basket_rebalance:<basket>' 형식이어야 합니다."
+            "실전으로 돌릴 계좌 이름이 없습니다. "
+            "'basket_rebalance:<계좌 이름>' 형식이어야 합니다."
         ]
 
     try:
@@ -49,24 +49,24 @@ def check_basket_live_readiness(config, strategy_name: str) -> list[str]:
         baskets_cfg = BasketRebalancer._load_baskets_config()
         basket = baskets_cfg.get(basket_name)
         if basket is None:
-            return [f"바스켓 '{basket_name}'이 baskets.yaml에 없습니다."]
+            return [f"'{basket_name}' 계좌가 baskets.yaml에 없습니다."]
         if not basket.get("enabled", False):
             issues.append(
-                f"바스켓 '{basket_name}'이 enabled=false — paper 운영(트랙레코드)부터 시작하세요."
+                f"'{basket_name}' 계좌가 꺼져 있습니다(enabled=false). 모의투자부터 시작하세요."
             )
         if (basket.get("promotion") or {}).get("paper_only", False):
             issues.append(
-                f"바스켓 '{basket_name}'은 모의투자 전용(paper_only)입니다. "
-                "변경한 운용 규칙을 검증하기 전에는 실전으로 전환할 수 없습니다."
+                f"'{basket_name}' 계좌는 모의투자 전용(paper_only)입니다. "
+                "바꾼 규칙을 검증하기 전에는 실전으로 바꿀 수 없습니다."
             )
         holdings = basket.get("holdings", {}) or {}
         total_w = sum(float(w) for w in holdings.values())
         if abs(total_w - 1.0) > 0.001:
             issues.append(
-                f"바스켓 '{basket_name}' 목표 비중 합 {total_w:.4f} ≠ 1.0 — baskets.yaml 확인."
+                f"'{basket_name}' 계좌의 목표 비중 합이 {total_w:.4f}입니다. 1이 되게 baskets.yaml을 고치세요."
             )
     except Exception as exc:
-        return [f"바스켓 설정 검증 오류(fail-closed): {exc}"]
+        return [f"계좌 설정을 확인하다 오류가 나서 막았습니다: {exc}"]
 
     try:
         from core.basket_evaluation import collect_basket_paper_evaluation
@@ -104,11 +104,11 @@ def check_basket_live_readiness(config, strategy_name: str) -> list[str]:
                 )
             else:
                 issues.append(
-                    f"바스켓 paper 운영 평가 미통과 (verdict={result['verdict']}): {detail}. "
-                    "기준: docs/BASKET_PAPER_EVALUATION.md"
+                    f"모의투자 평가를 아직 통과하지 못했습니다(verdict={result['verdict']}). {detail}. "
+                    "기준은 docs/BASKET_PAPER_EVALUATION.md에 있습니다."
                 )
     except Exception as exc:
-        issues.append(f"바스켓 paper 운영 평가 조회 오류(fail-closed): {exc}")
+        issues.append(f"모의투자 평가를 불러오지 못해 막았습니다: {exc}")
 
     return issues
 

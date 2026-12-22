@@ -70,7 +70,7 @@ def summarize_runtime_state(state: Any) -> dict[str, Any]:
     elif s in _ATTENTION_STATES:
         notes.append(f"state={s}")
     elif s in _EXPECTED_IDLE_STATES:
-        notes.append(f"state={s} (승격 대기 — 정상)")
+        notes.append(f"state={s} (실전 전환 대기, 정상)")
     if manual_freeze:
         notes.append("manual_freeze")
     if anomalies:
@@ -93,7 +93,7 @@ def summarize_blockers(blockers: dict[str, Any] | None) -> dict[str, Any]:
             "verdict": "ATTENTION",
             "go_live": False,
             "hard_blocker_count": 0,
-            "notes": ["current_blockers 없음/로드 실패"],
+            "notes": ["실전 전환 점검 결과(current_blockers)를 읽지 못함"],
             "freshness_stale": True,
             "gate_health_issue": True,
         }
@@ -232,16 +232,15 @@ def summarize_deployment(
     if shortfall > tolerance:
         verdict = "ATTENTION"
         note = (
-            f"주식 배치율 {deployment_ratio:.0%} < 설계 {design_fraction:.0%} "
-            f"({-shortfall * 100:.1f}%p) — 미체결 슬롯/자본 점검"
-            " (1주 단위라 못 사는 경우면 다음 적립 뒤에 채워진다)"
+            f"주식 비중이 {deployment_ratio:.0%}로 목표 {design_fraction:.0%}보다 "
+            f"{shortfall * 100:.1f}%p 모자랍니다. 매수가 막힌 종목이 있는지 보세요. "
+            "1주 가격이 비싸서 못 산 거라면 다음 적립 뒤에 채워집니다"
         )
     elif -shortfall > tolerance:
         verdict = "ATTENTION"
         note = (
-            f"주식 배치율 {deployment_ratio:.0%} > 설계 {design_fraction:.0%} "
-            f"(+{-shortfall * 100:.1f}%p) — 주가가 올라 주식 비중이 설계보다 높다. 종목마다 "
-            "조금씩이라 리밸런서가 줄이지 않으니 비중을 조정할지 판단할 것"
+            f"주식 비중이 {deployment_ratio:.0%}로 목표 {design_fraction:.0%}보다 "
+            f"{-shortfall * 100:.1f}%p 높습니다. 다음 리밸런싱에도 줄지 않으면 비중을 맞출지 정하세요"
         )
     return {
         "verdict": verdict, "note": note,
@@ -290,8 +289,8 @@ def summarize_contribution_plan(
         return {
             "verdict": "ATTENTION",
             "note": (
-                f"'{basket_name}' {cadence} 적립 {amount_txt}미실행 — 트랙 개시 {elapsed}일 "
-                f"동안 입금 기록 0건. 적립이 이 트랙의 수익 엔진이므로 배치율이 수렴하지 않는다"
+                f"{basket_name}: 시작한 지 {elapsed}일이 지났는데 적립금 {amount_txt}입금 기록이 없습니다. "
+                f"적립이 멈추면 목표 비중까지 살 돈이 모자랍니다"
             ),
             "days_since": elapsed,
         }
@@ -302,7 +301,7 @@ def summarize_contribution_plan(
     return {
         "verdict": "ATTENTION",
         "note": (
-            f"'{basket_name}' {cadence} 적립 {amount_txt}지연 {days_since}일 "
+            f"{basket_name}: 적립금 {amount_txt}입금이 {days_since}일째 없습니다"
             f"(마지막 입금 {_d(last_flow_date)})"
         ),
         "days_since": days_since,
@@ -350,7 +349,7 @@ def repeated_rejection_notes(
             continue
         text = str(message or "")
         cause = text.split(": ", 1)[1] if ": " in text else text
-        cause = cause.split(":", 1)[0].strip() or "사유 미상"
+        cause = cause.split(":", 1)[0].strip() or "이유 기록 없음"
         key = (str(strategy or "-"), str(symbol or "-"), cause[:60])
         groups.setdefault(key, []).append(created_at)
 
@@ -421,10 +420,10 @@ def repeated_rejection_notes(
     for count, first, last, (strategy, symbol, cause) in repeated[:limit]:
         account = strategy.split(":", 1)[-1]
         notes.append(
-            f"'{account}' {symbol} 매수가 {count}일째 같은 이유로 거부됨({first}~{last}): {cause}"
+            f"{account}: {symbol} 매수가 {count}일째 같은 이유로 거부됐습니다({first}~{last}). 이유: {cause}"
         )
     if len(repeated) > limit:
-        notes.append(f"같은 이유로 반복 거부된 종목 {len(repeated) - limit}건 더 있음")
+        notes.append(f"이렇게 계속 거부된 종목이 {len(repeated) - limit}개 더 있습니다")
     return notes
 
 
@@ -467,22 +466,22 @@ def summarize_basket_operation(
             "stale_days": None,
             "deployment_ratio": None,
             "design_fraction": None,
-            "notes": ["enabled 바스켓 없음(운영 안 함)"],
+            "notes": ["운영 중인 계좌가 없습니다"],
         }
 
     verdict = "OK"
     stale_days = None
     if last_snapshot_date is None:
         verdict = "ATTENTION"
-        notes.append("트랙레코드 스냅샷 없음 — 일일 리밸런싱 사이클 미실행 의심")
+        notes.append("자산 기록이 하나도 없습니다. 자동매매가 돌고 있는지 확인하세요")
     else:
         delta = _as_date(today) - _as_date(last_snapshot_date)
         stale_days = int(delta.days)
         if stale_days > max_stale_calendar_days:
             verdict = "ATTENTION"
             notes.append(
-                f"스냅샷 끊김 {stale_days}일(마지막 {_as_date(last_snapshot_date)}) — "
-                "일일 사이클 중단 의심"
+                f"마지막 자산 기록({_as_date(last_snapshot_date)})이 {stale_days}일 전입니다. "
+                "자동매매가 멈췄는지 확인하세요"
             )
 
     # 집계 배치율 미달 감시 — 종목별 드리프트가 못 보는 설계 대비 이탈을 표면화.
@@ -568,31 +567,29 @@ def build_operator_health(
         if s["verdict"] != "OK":
             attention_items.append(f"{s['strategy']}: {', '.join(s['notes']) or s['state']}")
     if gate_health_notes:
-        attention_items.append("blockers: " + ", ".join(gate_health_notes))
+        attention_items.append("실전 전환 점검: " + ", ".join(gate_health_notes))
     if basket_summary is not None and basket_summary["verdict"] != "OK":
-        attention_items.append("basket: " + ", ".join(basket_summary["notes"]))
+        attention_items.extend(basket_summary["notes"] or ["계좌 상태를 확인하세요"])
 
     if blocker_summary["go_live"]:
-        gate_label = "GO"
+        gate_label = "가능"
     elif blocker_summary["hard_blocker_count"]:
         gate_label = (
-            f"NO-GO (hard_blockers={blocker_summary['hard_blocker_count']} — "
-            "live 후보 없음은 연구 결론상 정상)"
+            f"불가(막는 항목 {blocker_summary['hard_blocker_count']}개, 실전 후보가 없어 지금은 정상)"
         )
     else:
-        gate_label = "NO-GO"
+        gate_label = "불가"
 
     n = len(strat_summaries)
     n_ok = sum(1 for s in strat_summaries if s["verdict"] == "OK")
     if verdict == "OK":
-        headline = f"운영 정상 — 전략 {n}개 OK | live 승격 게이트: {gate_label}"
+        headline = f"이상 없음. 전략 {n}개 모두 정상 | 실전 전환: {gate_label}"
     elif verdict == "ATTENTION":
         headline = (
-            f"주의 필요 — 전략 {n}개 중 {n_ok}개 OK, 확인 항목 {len(attention_items)}건 "
-            f"| live 승격 게이트: {gate_label}"
+            f"확인할 일 {len(attention_items)}건. 전략 {n}개 중 {n_ok}개 정상 | 실전 전환: {gate_label}"
         )
     else:
-        headline = f"차단 상태 — 운영 개입 필요, 확인 항목 {len(attention_items)}건"
+        headline = f"매매가 막혀 있습니다. 확인할 일 {len(attention_items)}건"
 
     return {
         "verdict": verdict,

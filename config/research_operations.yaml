@@ -5,5 +5,6 @@ retry_minutes: 60
 minimum_free_mb: 256
 jobs:
   market: {enabled: true, timeout_seconds: 150}
+  market_board: {enabled: true, timeout_seconds: 120}
   intelligence: {enabled: true, timeout_seconds: 180}
   paper_validation: {enabled: true, timeout_seconds: 150}
