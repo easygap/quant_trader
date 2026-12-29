@@ -2678,7 +2678,8 @@ def run_weekly_report() -> int:
                 reconstructed_days=reconstructed_days, regime_note=regime_note,
                 stress_lines=stress_lines,
             )
-            logger.info("\n{}", summary["text"])
+            # 예약 작업은 로그에서 '주간 요약 — <바스켓>'을 찾아 보고가 나갔는지 확인한다.
+            logger.info("주간 요약 — {}\n{}", basket_name, summary["text"])
             try:
                 notifier.send_embed(summary["title"], "", fields=summary["fields"])
             except Exception as e:

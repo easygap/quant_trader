@@ -125,6 +125,26 @@ test("distance to the stop follows the selected account", () => {
   assert.match(p.element("holdingWatch").innerHTML, /손절 임박/);
 });
 
+test("a holding whose price was not received says how old its check is", () => {
+  const p = page(), partial = desk();
+  partial.accounts[0].holdings = [{ ...holding("LG화학", -21, "warn"), as_of: "2026-12-18" }, holding("KB", 34.5)];
+  p.render({ market: board(), desk: partial });
+  const html = p.element("holdingWatch").innerHTML;
+  assert.match(html, /LG화학<span class="sym">12월 18일 종가 기준<\/span>/);
+  assert.equal(html.match(/종가 기준<\/span>/g).length, 1);
+});
+
+test("an account measured from its purchase price is not compared with the market", () => {
+  const p = page(), absolute = desk();
+  absolute.accounts[0].holdings = [{ ...holding("가", -13, "review"), market_pct: null }];
+  p.render({ market: board(), desk: absolute });
+  const html = p.element("holdingWatch").innerHTML;
+  assert.match(html, /가: 매수가에서 많이 밀렸습니다/);
+  assert.match(html, /매수가에서 15% 밀리면 점검/);
+  assert.match(html, /<th scope="col" class="gauge">.*<td class="num measure" data-label="매수 후">.*<td class="gauge">/);   // 칸이 줄어도 눈금 폭은 그대로다
+  assert.doesNotMatch(html, /시장|KODEX/);
+});
+
 test("trade review names the direction and refuses to conclude from a small sample", () => {
   const p = page();
   const result = (edge, count) => ({ count, edge_pct: edge, helped: 0 });

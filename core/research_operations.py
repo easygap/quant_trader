@@ -210,6 +210,8 @@ def run_research_operations(*, force=False, trigger="manual", output_dir=None):
                     cwd=str(ROOT), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     timeout=max(5, min(300, float(setting.get("timeout_seconds", 150)))),
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False,
+                    # 윈도우 기본 인코딩으로는 '—'를 출력하지 못해, 수집을 마치고도 실패로 남는다.
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 )
                 job["returncode"] = result.returncode
                 job["status"] = "completed" if result.returncode == 0 else "failed"

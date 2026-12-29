@@ -107,6 +107,30 @@ def test_failed_lookup_keeps_prices_and_stops_asking(monkeypatch):
     assert len(calls) == rs.MAX_FAILURES
 
 
+def test_a_short_outage_does_not_switch_the_check_off_for_good(monkeypatch):
+    """계속 켜 두는 프로그램에서 잠깐 끊겼다고 그 뒤로 내내 저녁 가격이 섞인 값을 쓰면 안 된다."""
+    clock, down, calls = [1000.0], [True], []
+
+    def fetch(symbol, since):
+        calls.append(clock[0])
+        if down[0]:
+            raise requests.ConnectionError("down")
+        return REGULAR
+
+    monkeypatch.setattr(rs, "time", types.SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(rs, "fetch_regular_bars", fetch)
+    for _ in range(4):
+        rs.to_regular_session("005380", frame(MIXED), NOON)
+    clock[0] += rs.RETRY_AFTER                                    # 쉬고 나서 한 번 물었는데 아직 끊겨 있다
+    for _ in range(3):
+        rs.to_regular_session("005380", frame(MIXED), NOON)
+    down[0] = False
+    clock[0] += rs.RETRY_AFTER
+    for _ in range(2):
+        assert rs.to_regular_session("005380", frame(MIXED), NOON)[0]["close"].iloc[1] == 314000
+    assert calls == [1000.0, 1000.0, 1300.0, 1600.0, 1600.0]
+
+
 def test_old_history_never_asks(regular):
     rs.to_regular_session("005380", frame(MIXED[:1]), NOON)
     assert regular == []

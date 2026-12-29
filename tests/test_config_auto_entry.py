@@ -438,3 +438,44 @@ def test_enforce_live_policy_noop_for_yaml_source(monkeypatch):
 
     assert cfg.trading["auto_entry"] is True
     assert cfg.trading["_auto_entry_source"] == "YAML"
+
+
+# ──────────────────────────────────────────────────────
+# 여러 스레드가 함께 읽을 때
+# ──────────────────────────────────────────────────────
+
+class TestSharedInstance:
+    def test_threads_never_receive_half_loaded_settings(self, monkeypatch):
+        """시세는 스레드 4개로 받는다. 하나가 설정을 읽는 동안 나머지가 빈 설정을 받으면 시세 날짜 확인이 빠진다."""
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from config import config_loader as loader
+
+        read, loads, start = loader.load_settings, [], threading.Barrier(4)
+
+        def slow():
+            loads.append(1)
+            time.sleep(0.05)
+            return read()
+
+        def use(_):
+            start.wait()
+            return loader.Config.get().settings
+
+        monkeypatch.setattr(loader, "load_settings", slow)
+        with ThreadPoolExecutor(4) as pool:
+            assert all(isinstance(settings, dict) for settings in pool.map(use, range(4)))
+        assert len(loads) == 1
+
+    def test_settings_that_fail_validation_are_never_handed_out(self, monkeypatch):
+        from config.config_loader import Config
+
+        def refuse(self):
+            raise ValueError("설정 검증 실패")
+
+        monkeypatch.setattr(Config, "_validate_critical_params", refuse)
+        for _ in range(2):
+            with pytest.raises(ValueError):
+                Config.get()

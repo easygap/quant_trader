@@ -593,6 +593,13 @@ def _summarize(cohort, observations, expected, holidays, issues):
             "research_only": True, "automatic_live_promotion": False, "profitability_pass": None}
 
 
+def _passed_over(row, later, holidays, market_close, limit):
+    """다음 종가를 검증에 넣을 때 이미 적혀 있었지만, 너무 오래돼 넣지 않은 종가인지. 며칠 꺼져 있다 채우면 생긴다."""
+    at = _dt(later["observed_at"])
+    delay = len(_sessions(str(row["date"])[:10], _expected(at, holidays, market_close), holidays)) - 1
+    return _dt(row["recorded_at"]) <= at and delay > limit
+
+
 def _collect(directory, events, db_path, protocol, collector, now):
     settings = _yaml(ROOT / "config" / "settings.yaml")
     risk = _yaml(ROOT / "config" / "risk_params.yaml")
@@ -680,7 +687,10 @@ def _collect(directory, events, db_path, protocol, collector, now):
                     issues.append("duplicate_close_date")
                 continue
             if observations and day <= observations[-1]["date"]:
-                issues.append("late_close_not_appended")
+                # 넣지 않기로 한 날은 이미 빠진 날로 센다. 순서가 뒤바뀐 기록만 문제로 남긴다.
+                later = next(ob for ob in observations if ob["date"] > day)
+                if not _passed_over(row, later, holidays, cohort["market_close"], protocol["maximum_capture_delay_sessions"]):
+                    issues.append("late_close_not_appended")
                 continue
             if not _sessions(day, day, holidays):
                 issues.append("non_session_close")

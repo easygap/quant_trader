@@ -9,6 +9,7 @@ import hashlib
 import logging
 import math
 import os
+import threading
 import yaml
 from pathlib import Path
 from yaml.resolver import BaseResolver
@@ -343,6 +344,7 @@ class Config:
     - 최초 1회만 파일을 읽고 이후 캐시된 값 반환
     """
     _instance = None
+    _lock = threading.RLock()
     _settings = None
     _strategies = None
     _risk_params = None
@@ -351,8 +353,12 @@ class Config:
     def get(cls) -> "Config":
         """싱글톤 인스턴스 반환"""
         if cls._instance is None:
-            cls._instance = Config()
-            cls._instance._load()
+            with cls._lock:
+                if cls._instance is None:
+                    # 다 읽은 다음에 넘긴다. 읽는 도중에 넘기면 같이 도는 스레드가 빈 설정을 받는다.
+                    loaded = Config()
+                    loaded._load()
+                    cls._instance = loaded
         return cls._instance
 
     def _load(self):

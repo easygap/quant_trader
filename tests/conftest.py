@@ -188,3 +188,4 @@ def _isolate_regular_session_lookup(monkeypatch):
     monkeypatch.setattr(regular_session, "fetch_regular_bars", refuse)
     monkeypatch.setattr(regular_session, "fetch_regular_price", refuse)
     monkeypatch.setattr(regular_session, "_failures", 0)
+    monkeypatch.setattr(regular_session, "_failed_at", 0.0)

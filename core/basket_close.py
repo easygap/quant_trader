@@ -9,13 +9,20 @@ import math
 import os
 from pathlib import Path
 import sqlite3
+import time
 from zoneinfo import ZoneInfo
+
+from loguru import logger
 
 from core.krx_session import krx_session_hours
 
 KST = ZoneInfo("Asia/Seoul")
 DIRECT_CLOSE_METHOD = "observed_close_to_close_start_period_flows"
 MAX_RECOVERY_SESSIONS = 10  # 이보다 오래된 공백은 되살리지 않는다
+# 못 적은 종가를 기다리는 거래일 수. 이보다 늦게 적은 종가는 어차피 검증에 들어가지 않는다
+# (config/paper_validation.yaml의 maximum_capture_delay_sessions와 같은 값).
+RETRY_SESSIONS = 2
+RETRY_PAUSE = 3             # 시세를 못 받았을 때 다시 받아 보기까지 쉬는 시간(초)
 
 
 class CloseNotConfirmed(ValueError):
@@ -53,7 +60,7 @@ def finalize_basket_closes(rebalancer, now=None):
 def _finalize_basket_closes(rebalancer, now=None):
     from core.trading_hours import TradingHours
     from core.portfolio_manager import twr_period_return
-    from database.models import TradeHistory, OperationEvent, get_session
+    from database.models import TradeHistory, get_session
     from database.repositories import (append_portfolio_valuation, get_portfolio_valuations,
                                        get_cash_flows)
 
@@ -63,17 +70,26 @@ def _finalize_basket_closes(rebalancer, now=None):
     calendar = TradingHours(rebalancer.config)
     key = rebalancer.account_key
     valuations = get_portfolio_valuations(key, "paper")
-    closed = {v["date"][:10] for v in valuations if v["kind"] == "close"}
+    closed = [v["date"][:10] for v in valuations if v["kind"] == "close"]
+    if closed:
+        # 첫 종가 뒤로는 종가 수집과 똑같이 적는다. 장중 기록이 있는 날만 골라 적으면 그 앞에 빠진 날을 다시 채울 수 없다.
+        days = _missed_sessions(calendar, closed[-1], _last_completed(calendar, now))
+        if not days:
+            return []
+        rows = _collect_in_order(calendar, key.partition(":")[2], {"initial_capital": rebalancer.portfolio_mgr.initial_capital},
+                                 rebalancer.config, lambda: rebalancer.data_collector, now, days)
+        for row in rows:
+            if row["status"] == "unavailable":
+                _note_held(key, f"{row['day']}:{row['reason']}", f"종가 평가 보류: {key} {row['day']} 종가를 적지 못함({row['reason']})")
+        return [row["day"] for row in rows if row["saved"]]
     candidates = {}
     for v in valuations:
         day = v["date"][:10]
         hours = krx_session_hours(datetime.fromisoformat(day), regular_close=calendar.market_close)
-        if (v["kind"] == "intraday" and day not in closed and now >= hours.confirmed_at
-                and calendar.is_trading_day(hours.close_at)
+        if (v["kind"] == "intraday" and now >= hours.confirmed_at and calendar.is_trading_day(hours.close_at)
                 and datetime.fromisoformat(v["measured_at"]) <= hours.close_at):
             candidates[day] = v, hours.close_at
     flows = get_cash_flows(key, "paper")
-    saved = []
     for day, (baseline, cutoff) in sorted(candidates.items()):
         boundary = datetime.fromisoformat(baseline["measured_at"])
         context = baseline["context"]
@@ -123,52 +139,29 @@ def _finalize_basket_closes(rebalancer, now=None):
             if baseline["total_value"] + flow <= 0:
                 raise ValueError(f"Close return has no funded baseline: {key} {day}")
             index = (1 + baseline["cumulative_return"] / 100) * (1 + twr_period_return(baseline["total_value"], total, flow))
-            prior = [v for v in valuations if v["kind"] == "close" and v["date"][:10] < day]
-            # Once direct observations start at index=1, never splice the old
-            # operating intraday index back into that prospective close series.
-            direct_chain = prior and prior[-1]["context"].get("return_method") == DIRECT_CLOSE_METHOD
-            if direct_chain:
-                prior_close = prior[-1]
-                flow = sum(amount for at, amount in flows
-                           if datetime.fromisoformat(prior_close["measured_at"]) < at <= cutoff)
-                if prior_close["total_value"] + flow <= 0:
-                    raise ValueError("Close return has no funded previous close")
-                index = (1 + prior_close["cumulative_return"] / 100) * total / (prior_close["total_value"] + flow)
-            prior_index = 1 + prior[-1]["cumulative_return"] / 100 if prior else None
-            daily = (index / prior_index - 1) * 100 if prior_index and prior_index > 0 else 0.0
-            peak = max([1.0, index] + [1 + v["cumulative_return"] / 100 for v in prior])
             close_context = {"valuation_kind": "close", "positions": holdings, "quote_dates": [day],
                              "baseline_valuation_id": baseline["id"], "baseline_measured_at": boundary.isoformat(),
                              "trade_ids": [t.id for t in trades], "flow_since": flow,
                              "return_method": "linked_measurements_start_period_flows",
-                             "daily_return_available": prior_index is not None}
-            if direct_chain:
-                with get_session() as session:
-                    cutoff_trade_ids = [row[0] for row in session.query(TradeHistory.id).filter(
-                        TradeHistory.account_key == key, TradeHistory.mode == "paper",
-                        TradeHistory.executed_at <= cutoff,
-                    ).order_by(TradeHistory.executed_at, TradeHistory.id).all()]
-                close_context.update(return_method=DIRECT_CLOSE_METHOD, first_close_in_series=False,
-                                     inventory_baseline_valuation_id=baseline["id"],
-                                     baseline_valuation_id=prior_close["id"], baseline_measured_at=prior_close["measured_at"],
-                                     ledger_cutoff_at=cutoff.isoformat(), flow_since=flow, trade_ids=cutoff_trade_ids,
-                                     initial_capital=float(rebalancer.portfolio_mgr.initial_capital), observation_only=True)
+                             "daily_return_available": False}
             append_portfolio_valuation(account_key=key, mode="paper", day=day, measured_at=cutoff,
                                        total_value=total, cash=cash, cumulative_return=(index - 1) * 100,
-                                       daily_return=daily, mdd=(1 - index / peak) * 100, context=close_context)
-            saved.append(day)
-            valuations = get_portfolio_valuations(key, "paper")
-            continue
-        # A stale/missing quote is visible even though no false close was stored.
-        from core.cycle_observability import record_cycle_event
-        with get_session() as session:
-            seen = session.query(OperationEvent.id).filter_by(
-                event_type="CLOSE_VALUATION_MISSING_PRICE", strategy=key, mode="paper", detail=f"{day}:{symbol}",
-            ).first()
-        if not seen:
-            record_cycle_event("CLOSE_VALUATION_MISSING_PRICE", f"종가 평가 보류: {key} {day} {symbol} 당일 가격 미확인",
-                               strategy=key, mode="paper", severity="warning", detail=f"{day}:{symbol}")
-    return saved
+                                       daily_return=0.0, mdd=(1 - index / max(1.0, index)) * 100, context=close_context)
+            return [day, *_finalize_basket_closes(rebalancer, now)]
+        _note_held(key, f"{day}:{symbol}", f"종가 평가 보류: {key} {day} {symbol} 당일 가격 미확인")
+    return []
+
+
+def _note_held(key, detail, message):
+    """적지 못한 종가를 운영 기록에 한 번만 남긴다."""
+    from core.cycle_observability import record_cycle_event
+    from database.models import OperationEvent, get_session
+    with get_session() as session:
+        seen = session.query(OperationEvent.id).filter_by(
+            event_type="CLOSE_VALUATION_MISSING_PRICE", strategy=key, mode="paper", detail=detail,
+        ).first()
+    if not seen:
+        record_cycle_event("CLOSE_VALUATION_MISSING_PRICE", message, strategy=key, mode="paper", severity="warning", detail=detail)
 
 
 def _finite(value, *, positive=False):
@@ -212,6 +205,15 @@ def _close_coverage(config, baskets, day):
         return {**result, "status": "complete" if not result["missing"] else "missing"}
     except sqlite3.Error:
         return {**result, "status": "unavailable", "reason": "close_ledger_read_failed"}
+
+
+def _last_completed(calendar, now):
+    """now에 이미 종가가 확정된 마지막 거래일."""
+    ready = calendar.is_trading_day(now) and now >= krx_session_hours(now, regular_close=calendar.market_close).confirmed_at
+    day = now if ready else now - timedelta(days=1)
+    while not calendar.is_trading_day(day):
+        day -= timedelta(days=1)
+    return day
 
 
 def _missed_sessions(calendar, latest, completed):
@@ -326,6 +328,35 @@ def _collect_one_close(name, basket, config, collector, now, cutoff):
             "total_value": total, "positions": len(holdings), "first_close_in_series": baseline is None}
 
 
+def _collect_in_order(calendar, name, basket, config, factory, now, days):
+    """오래된 거래일부터 적고, 못 적은 날이 나오면 거기서 멈춘다. 다음 실행 때 그날부터 다시 한다.
+
+    종가는 앞 거래일 기록에 이어 붙이므로, 뒤의 날을 먼저 적으면 못 적은 날은 다시 채울 수 없다. 다만 휴장일이
+    달력에 빠져 있으면 그날 종가는 끝내 나오지 않는다. 그래서 RETRY_SESSIONS가 지난 날은 비워 두고 넘어간다.
+    잠깐 끊긴 것 때문에 넘어가지 않도록, 실패하면 바로 한 번 더 받아 본다.
+    """
+    rows = []
+    for later, day in zip(reversed(range(len(days))), days):
+        cutoff = krx_session_hours(day, regular_close=calendar.market_close).close_at
+        try:
+            try:
+                row = _collect_one_close(name, basket, config, factory(), now, cutoff)
+            except Exception:
+                time.sleep(RETRY_PAUSE)
+                collector = factory()
+                # 10시 매매 실행은 같은 수집기를 계속 쓴다. 먼저 받아 둔 시세에 그날이 빠져 있으면 지우고 새로 받는다.
+                getattr(collector, "clear_krx_ohlcv_range_cache", lambda: None)()
+                row = _collect_one_close(name, basket, config, collector, now, cutoff)
+        except Exception as exc:
+            logger.warning("{} {} 종가를 적지 못했습니다: {}", name, cutoff.date(), exc)
+            row = {"basket": name, "status": "unavailable", "saved": False, "day": cutoff.date().isoformat(),
+                   "reason": type(exc).__name__}
+        rows.append(row)
+        if row["status"] == "unavailable" and later <= RETRY_SESSIONS:
+            break
+    return rows
+
+
 def collect_basket_closes(config=None, *, now=None, collector_factory=None):
     """After-close observation; missed sessions are recovered from the ledger, oldest first.
 
@@ -338,12 +369,8 @@ def collect_basket_closes(config=None, *, now=None, collector_factory=None):
     config = config or Config.get()
     observed = _local(now or datetime.now(KST))
     calendar = TradingHours(config)
-    hours = krx_session_hours(observed, regular_close=calendar.market_close)
-    cutoff = hours.close_at
-    ready = calendar.is_trading_day(observed) and observed >= hours.confirmed_at
-    completed = observed if ready else observed - timedelta(days=1)
-    while not calendar.is_trading_day(completed):
-        completed -= timedelta(days=1)
+    completed = _last_completed(calendar, observed)
+    ready = completed.date() == observed.date()      # 오늘 종가가 확정됐다
     completed_day = completed.date().isoformat()
     report = {"schema_version": 1, "observed_at": observed.isoformat(), "day": observed.date().isoformat(),
               "expected_session": completed_day, "last_completed_session": completed_day,
@@ -373,14 +400,12 @@ def collect_basket_closes(config=None, *, now=None, collector_factory=None):
         for name, basket in baskets.items():
             if basket.get("enabled") is not True:
                 continue
-            cutoffs = [krx_session_hours(day, regular_close=calendar.market_close).close_at for day in missed[name]]
-            for moment in [*cutoffs, *([cutoff] if ready else [])]:
-                try:
-                    result = _collect_one_close(name, basket, config, factory(), observed, moment)
-                except Exception as exc:
-                    result = {"basket": name, "status": "unavailable", "saved": False, "day": moment.date().isoformat(),
-                              "reason": type(exc).__name__}
-                report["baskets" if ready and moment == cutoff else "recovered"].append(result)
+            rows = _collect_in_order(calendar, name, basket, config, factory, observed, [*missed[name], *([observed] if ready else [])])
+            if ready and rows[-1]["day"] != completed_day:
+                rows.append({"basket": name, "status": "unavailable", "saved": False, "day": completed_day,
+                             "reason": "earlier_close_missing"})
+            for row in rows:
+                report["baskets" if ready and row["day"] == completed_day else "recovered"].append(row)
     report["rows_saved"] = sum(row["saved"] for row in report["baskets"] + report["recovered"])
     if not ready:
         report["coverage"] = _close_coverage(config, baskets, completed_day)

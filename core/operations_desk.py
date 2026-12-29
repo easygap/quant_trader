@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from core.holding_watch import blocked_symbols
+from core.holding_watch import blocked_symbols, still_held
 
 ROOT = Path(__file__).resolve().parents[1]
 KINDS = {"owner": "직접 할 일", "check": "확인할 일", "exception": "임시 설정", "defect": "알려진 문제"}
@@ -253,22 +253,31 @@ def build_desk(config: Mapping[str, Any], *, today: date, holidays: set[str], ac
                           "title": f"{name}: {months} 적립금 기록이 없습니다",
                           "detail": f"계획한 금액에서 {sum(m['shortfall'] for m in missing):,.0f}원이 모자랍니다. 실제로 넣었다면 기록해야 수익률이 맞게 나옵니다."})
         checks = watch.get(account["key"]) or {}
+        # 점검표는 전날 장 마감 뒤에 만든다. 오늘 아침에 판 종목이 아직 남아 있을 수 있다.
         holdings = []
-        for row in checks.get("holdings") or []:
+        for row in still_held(checks.get("holdings") or [], account.get("trades") or []):
             note = next((n for n in reversed(notes) if str(n["symbol"]) == row["symbol"]
                          and 0 <= (today - _date(n["date"])).days <= config["note_valid_days"]), None)
             holdings.append({**row, "note": {**{k: str(v) for k, v in note.items()}} if note else None})
             if row["stage"] == "ok":
                 continue
-            detail = (f"매수 후 수익률은 {row['return_pct']:+.1f}%, 같은 기간 KODEX 200은 {row['market_pct']:+.1f}%입니다. "
-                      f"여기서 시장보다 {abs(row['room_pct']):.1f}% 더 밀리면 자동으로 손절합니다.")
-            if row["stage"] == "stop":
-                detail = "종가가 손절 기준에 닿았습니다. 다음 실행 때 장중 가격으로 다시 확인하고 팔지 결정합니다."
             if row["stage"] == "review" and note:
                 continue
+            compared = row["market_pct"] is not None                     # 매수가 기준으로 손절하는 계좌는 시장과 비교하지 않는다
+            if row["stage"] == "stop":
+                detail = "종가가 손절 기준에 닿았습니다. 다음 실행 때 장중 가격으로 다시 확인하고 팔지 결정합니다."
+            elif compared:
+                detail = (f"매수 후 수익률은 {row['return_pct']:+.1f}%, 같은 기간 KODEX 200은 {row['market_pct']:+.1f}%입니다. "
+                          f"여기서 시장보다 {abs(row['room_pct']):.1f}% 더 밀리면 자동으로 손절합니다.")
+            else:
+                detail = f"여기서 {abs(row['room_pct']):.1f}% 더 빠지면 자동으로 손절합니다."
+            measured = f"{'시장 대비' if compared else '매수 후'} {row['relative_pct']:+.1f}%"
+            day = row.get("as_of") or checks["as_of"]                    # 시세를 못 받은 종목은 앞서 계산한 날짜가 붙어 온다
+            if (board or {}).get("status") == "stale" or day != checks["as_of"]:
+                measured = f"{_korean_date(day)} 종가 기준 {measured}"
             todos.append({"id": f"watch:{row['symbol']}", "kind": "check", "due": None, "days_left": None,
                           "state": "open" if row["stage"] == "review" else "soon",
-                          "title": f"{row['name']}: {STAGES[row['stage']]} (시장 대비 {row['relative_pct']:+.1f}%)",
+                          "title": f"{row['name']}: {STAGES[row['stage']]} ({measured})",
                           "detail": detail + ("" if row["stage"] == "stop" else " 왜 부진한지, 처음 산 이유가 아직 맞는지 확인해서 적어 두세요.")})
         rows.append({"key": account["key"], "name": name,
                      "stance": stance(account["basket"], account.get("overlay"), account.get("design_fraction"),
@@ -352,7 +361,7 @@ def read_accounts(mode: str = "paper", *, today: date) -> list[dict]:
             "design_fraction": effective_stock_fraction(basket, config.risk_params),
             "valuations": get_portfolio_valuations(key, mode)[-120:],
             "missing_deposits": [m for m in contribution.get("months") or [] if m["due"] and m["shortfall"]],
-            "trades": [{"executed_at": t.executed_at, "symbol": t.symbol, "action": t.action, "reason": t.reason}
+            "trades": [{field: getattr(t, field) for field in ("id", "executed_at", "symbol", "action", "quantity", "price", "reason")}
                        for t in get_trade_history(mode=mode, account_key=key)],
         })
     return rows

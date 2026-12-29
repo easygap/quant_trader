@@ -201,6 +201,39 @@ def test_long_offline_closes_are_excluded_even_when_measured_after_registration(
     assert not s["prices"].calls
 
 
+def test_a_long_absence_costs_only_the_days_that_came_too_late(setup):
+    """며칠 꺼 두면 밀린 종가를 한꺼번에 적는다. 너무 늦은 날만 빠지고, 그 뒤 기록까지 막히면 안 된다."""
+    s = setup
+    s["collect"]()
+    days = [f"2026-10-{day}" for day in (13, 14, 15, 16, 19)]
+    s["prices"].values.update({day: 100 + i for i, day in enumerate([*days, "2026-10-20"])})
+    s["close"](days[0])
+    s["at"]("2026-10-13T16:30:00+09:00")
+    s["collect"]()
+    for i, day in enumerate(days[1:], 1):                                  # 나흘 꺼져 있다가 20일 아침에 켰다
+        s["close"](day, nav=100 + i, cumulative=i, recorded="2026-10-20T08:31:00")
+    s["at"]("2026-10-20T08:32:00+09:00")
+    assert active(s["collect"]())["observations"] == 4
+    s["close"]("2026-10-20", nav=105, cumulative=5)
+    s["at"]("2026-10-20T16:30:00+09:00")
+    row = active(s["collect"]())
+    assert row["coverage"]["missing_sessions"] == ["2026-10-14"] and row["observations"] == 5
+    assert row["requirements"]["integrity"] and "late_close_not_appended" not in row["issues"]
+
+
+def test_a_close_slipped_in_behind_a_later_one_is_still_reported(setup):
+    """이미 뒤의 날을 검증에 넣은 다음 끼워 넣은 종가는, 늦게 적었든 제때 적은 척했든 문제로 남긴다."""
+    s = setup
+    s["collect"]()
+    s["close"]("2026-10-13")
+    s["close"]("2026-10-16")
+    s["at"]("2026-10-16T16:30:00+09:00")
+    assert "late_close_not_appended" not in active(s["collect"]())["issues"]
+    s["close"]("2026-10-14", recorded="2026-10-16T17:00:00")
+    s["at"]("2026-10-16T18:30:00+09:00")
+    assert "late_close_not_appended" in active(s["collect"]())["issues"]
+
+
 @pytest.mark.parametrize("change", ["policy", "code", "protocol"])
 def test_policy_code_protocol_change_starts_separate_empty_cohort(setup, change):
     s = setup
