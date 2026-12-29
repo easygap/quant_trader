@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import time
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -29,11 +30,13 @@ QUOTE_URL = "https://finance.daum.net/api/quotes/A{symbol}"
 ROWS_PER_PAGE = 100
 MAX_PAGES = 12
 TIMEOUT = 10
-MAX_FAILURES = 2                # 이만큼 잇달아 실패하면 이번 실행에서는 더 묻지 않는다
+MAX_FAILURES = 2                # 이만큼 잇달아 실패하면
+RETRY_AFTER = 300               # 이만큼(초) 쉬었다가 다시 묻는다
 FIELDS = {"open": "openingPrice", "high": "highPrice", "low": "lowPrice",
           "close": "tradePrice", "volume": "accTradeVolume"}
 
 _failures = 0
+_failed_at = 0.0                # 마지막으로 실패한 때(time.monotonic)
 
 
 def _read(url: str, symbol: str, **params) -> dict:
@@ -71,19 +74,19 @@ def last_finished_session(now: datetime) -> date:
 
 def to_regular_session(symbol: str, frame: pd.DataFrame, now: datetime | None = None) -> tuple[pd.DataFrame, set[date]]:
     """저녁 거래가 섞였을 수 있는 봉을 정규장 봉으로 바꾼다. 반환: (일봉, 정규장으로 확인하지 못한 날)."""
-    global _failures
+    global _failures, _failed_at
     now = now or datetime.now(ZoneInfo("Asia/Seoul"))
     days, today = [stamp.date() for stamp in frame.index], now.date()
     last = last_finished_session(now)
     suspect = {day for day in days if AFTER_MARKET_SINCE <= day <= last}
     if not suspect:
         return frame, set()
-    if _failures >= MAX_FAILURES:
+    if _failures >= MAX_FAILURES and time.monotonic() - _failed_at < RETRY_AFTER:
         return frame, suspect
     try:
         bars = fetch_regular_bars(symbol, min(suspect))
     except Exception as exc:                                  # 확인용 자료가 없다고 시세 조회까지 막지는 않는다
-        _failures += 1
+        _failures, _failed_at = _failures + 1, time.monotonic()
         logger.warning("종목 {} 정규장 봉 조회 실패({}) — 저녁 거래가 섞인 값을 그대로 쓴다", symbol, type(exc).__name__)
         return frame, suspect
     _failures = 0

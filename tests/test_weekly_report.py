@@ -139,3 +139,32 @@ def test_money_weighted_metrics_match_modified_dietz():
     plain = money_weighted_metrics(10_000_000.0, [], date(2026, 6, 10), date(2026, 10, 20), 8_647_654.0)
     assert abs(plain["money_weighted_return_pct"] - (8_647_654 / 10_000_000 - 1) * 100) < 1e-9
     assert money_weighted_metrics(300_000.0, [], date(2026, 7, 10), date(2026, 10, 20), None)["money_weighted_return_pct"] is None
+
+
+def test_the_log_keeps_the_line_the_scheduled_task_searches_for(tmp_path, monkeypatch):
+    """예약 작업은 로그에서 '주간 요약 — <바스켓>'을 찾는다. 디스코드 제목을 고쳐도 이 줄은 남아야 한다."""
+    from loguru import logger
+
+    import database.models as models
+    import main
+
+    monkeypatch.setenv("QUANT_DB_PATH", str(tmp_path / "weekly.db"))
+    monkeypatch.setattr("config.config_loader.Config._instance", None)
+    for field in ("_engine", "_ScopedSession", "_SessionFactory"):
+        monkeypatch.setattr(models, field, None)
+    sent, lines = [], []
+    monkeypatch.setattr("core.notifier.Notifier", lambda config: type("Fake", (), {
+        "send_embed": lambda self, title, text, fields: sent.append(title)})())
+    monkeypatch.setattr("core.basket_rebalancer.BasketRebalancer.get_enabled_baskets", lambda: ["kr_pocket"])
+    monkeypatch.setattr("core.basket_evaluation.collect_basket_paper_evaluation", lambda **_: (_eval(), "kr_pocket"))
+    monkeypatch.setattr("core.operations_desk.read_desk", lambda *a, **k: {"accounts": [], "todos": [], "calendar": []})
+    monkeypatch.setattr(main, "_build_market_board_lines", lambda now: [])
+    sink = logger.add(lambda message: lines.append(str(message)), format="{message}")
+    try:
+        assert main.run_weekly_report() == 0
+    finally:
+        logger.remove(sink)
+        if models._engine:
+            models._engine.dispose()
+    assert sum("주간 요약 — kr_pocket" in line for line in lines) == 1
+    assert len(sent) == 1 and "—" not in sent[0]

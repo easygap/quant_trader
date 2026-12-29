@@ -23,6 +23,10 @@ WARN_SHARE = 0.8                                 # 20% 뒤처졌을 때
 LAG_SESSIONS, LAG_PCT = 100, -10.0               # 오래 들고 있어 매입일 기준으로는 멀쩡해 보이는 종목
 
 
+def _in_order(trades: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    return sorted(trades, key=lambda t: (str(t["executed_at"]), t.get("id") or 0))
+
+
 def _positions(trades: list[Mapping[str, Any]]) -> dict[str, dict]:
     """장부와 같은 규칙으로 수량과 평균 매입가를 되살린다. 매도는 평균을 바꾸지 않는다."""
     book: dict[str, dict] = {}
@@ -39,6 +43,12 @@ def _positions(trades: list[Mapping[str, Any]]) -> dict[str, dict]:
         entry["since"] = entry["since"] or str(t["executed_at"])[:10]
         entry["quantity"] = total
     return book
+
+
+def still_held(rows: Iterable[Mapping[str, Any]], trades: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """점검표를 만든 뒤에 판 종목을 뺀다. 팔았다가 다시 산 종목도 매수일이 달라졌으므로 뺀다."""
+    held = _positions(_in_order(trades))
+    return [row for row in rows if (held.get(row["symbol"]) or {}).get("since") == row["since"]]
 
 
 def blocked_symbols(basket: Mapping[str, Any], trades: Iterable[Mapping[str, Any]], day: date) -> dict[str, dict]:
@@ -67,7 +77,7 @@ def watch_account(
     as_of: str, today: date, names: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """계좌 하나의 종목별 점검표. trades는 그 계좌의 첫 매매부터 모두, closes는 종목 → {날짜: 종가}."""
-    trades = sorted(trades, key=lambda t: (str(t["executed_at"]), t.get("id") or 0))
+    trades = _in_order(trades)
     names = names or {}
     stop = basket_risk_config(dict(basket))["stop_loss_pct"]
     kind, benchmark = stop_basis(dict(basket))

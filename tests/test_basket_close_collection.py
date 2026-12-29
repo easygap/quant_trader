@@ -19,6 +19,7 @@ def ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("QUANT_DB_PATH", str(tmp_path / "close.db"))
     monkeypatch.setenv("QUANT_RUNTIME_LOCK_DIR", str(tmp_path / "locks"))
     monkeypatch.setattr(Config, "_instance", None)
+    monkeypatch.setattr("core.basket_close.RETRY_PAUSE", 0)
     for name in ("_engine", "_ScopedSession", "_SessionFactory"):
         monkeypatch.setattr(models, name, None)
     models.init_database()
@@ -121,17 +122,16 @@ def test_first_direct_close_requires_no_intraday_seed_and_preserves_operating_le
     assert again["rows_saved"] == 0 and again["baskets"][0]["status"] == "already_recorded"
 
 
-@pytest.mark.parametrize(("first_day", "next_day", "next_price", "expected_daily"), [
-    ("2026-11-19", "2026-11-23", 120, None),  # Missing Friday
-    ("2026-11-20", "2026-11-23", 120, (1099 / 1049 - 1) * 100),
-    ("2026-12-24", "2026-12-28", 110, 0.0),  # Christmas and the weekend
+@pytest.mark.parametrize(("first_day", "next_day", "seen", "next_price", "expected_daily"), [
+    ("2026-11-19", "2026-11-23", "2026-11-25", 120, None),  # 금요일 종가를 끝내 못 받아 사흘 뒤에야 월요일 종가를 적었다
+    ("2026-11-20", "2026-11-23", "2026-11-23", 120, (1099 / 1049 - 1) * 100),
+    ("2026-12-24", "2026-12-28", "2026-12-28", 110, 0.0),  # Christmas and the weekend
 ])
-def test_daily_return_requires_adjacent_krx_closes(ledger, first_day, next_day, next_price, expected_daily):
+def test_daily_return_requires_adjacent_krx_closes(ledger, first_day, next_day, seen, next_price, expected_daily):
     from database.repositories import get_portfolio_valuations
     key = "basket_rebalance:test"
-    for day, price in [(first_day, 110), (next_day, next_price)]:
-        # 빠진 날의 시세는 끝내 받지 못한 경우다.
-        result = collect_basket_closes(now=datetime.fromisoformat(day + "T17:00"), collector_factory=_by_day({day: price}))
+    for day, at, price in [(first_day, first_day, 110), (next_day, seen, next_price)]:
+        result = collect_basket_closes(now=datetime.fromisoformat(at + "T17:00"), collector_factory=_by_day({day: price}))
         assert result["rows_saved"] == 1
     close = get_portfolio_valuations(key, day=next_day, kind="close")[0]
     assert close["total_value"] == 499 + 5 * next_price
@@ -151,9 +151,9 @@ def test_daily_return_requires_adjacent_krx_closes(ledger, first_day, next_day, 
 def test_later_recovery_does_not_change_a_legacy_close_return(ledger, linked):
     from database.repositories import append_portfolio_valuation, get_portfolio_valuations
     key = "basket_rebalance:test"
-    for day in (19, 23):                           # 20일 시세는 끝내 받지 못했다
+    for day, seen in ((19, 19), (23, 25)):         # 20일 시세는 끝내 받지 못했다
         source = _by_day({f"2026-11-{day}": 110})
-        assert collect_basket_closes(now=datetime(2026, 11, day, 17), collector_factory=source)["rows_saved"] == 1
+        assert collect_basket_closes(now=datetime(2026, 11, seen, 17), collector_factory=source)["rows_saved"] == 1
     # Reproduce the original source format on this fixture's isolated database.
     with ledger.get_session() as session:
         row = session.query(ledger.PortfolioValuation).order_by(ledger.PortfolioValuation.id.desc()).first()
@@ -295,13 +295,13 @@ def test_recovered_close_after_a_gap_preserves_nav_and_capture_time(ledger):
     append_portfolio_valuation(account_key=key, mode="paper", day="2026-11-23",
         measured_at=datetime(2026, 11, 23, 10), total_value=999, cash=499, cumulative_return=0,
         daily_return=0, mdd=0, context={"valuation_kind": "intraday", "positions": [{"symbol": "005930", "quantity": 5}]})
-    basket = SimpleNamespace(config=Config.get(), account_key=key, data_collector=prices(120),
+    basket = SimpleNamespace(config=Config.get(), account_key=key, data_collector=_by_day({"2026-11-23": 120})(),
                              portfolio_mgr=SimpleNamespace(initial_capital=1000), _ledger_mode=lambda: "paper")
-    assert finalize_basket_closes(basket, datetime(2026, 11, 24, 8, 30)) == ["2026-11-23"]
+    assert finalize_basket_closes(basket, datetime(2026, 11, 26, 8, 30)) == ["2026-11-23"]
     close = get_portfolio_valuations(key, kind="close", day="2026-11-23")[0]
     assert close["daily_return"] is None and close["context"]["daily_return_available"] is False
     assert close["total_value"] == 1099 and close["cumulative_return"] == pytest.approx((1099 / 1049 - 1) * 100)
-    assert close["context"]["positions"][0]["observed_at"] == "2026-11-24T08:30:00"
+    assert close["context"]["positions"][0]["observed_at"] == "2026-11-26T08:30:00"
     with ledger.get_session() as session:
         assert session.get(ledger.PortfolioValuation, close["id"]).daily_return is None
 
@@ -475,5 +475,141 @@ def test_the_next_morning_records_with_an_honest_mark(ledger, confirmed):
 def test_recovery_reaches_back_only_ten_sessions(ledger):
     calls = []
     collect_basket_closes(now=datetime(2026, 10, 14, 16, 30), collector_factory=prices)
-    collect_basket_closes(now=datetime(2026, 11, 16, 8, 50), collector_factory=_by_day({}, calls))
+    table = {f"2026-11-{day:02d}": 110 for day in range(1, 14)}
+    collect_basket_closes(now=datetime(2026, 11, 16, 8, 50), collector_factory=_by_day(table, calls))
     assert len(calls) == 10 and calls[0] == "2026-11-02" and calls[-1] == "2026-11-13"
+
+
+# --- 빠진 날이 있으면 그날부터 ----------------------------------------------
+
+WEEK = {"2026-11-12": 120, "2026-11-13": 130, "2026-11-16": 125, "2026-11-17": 126, "2026-11-18": 127}
+
+
+def _closed_days():
+    from database.repositories import get_portfolio_valuations
+    return [row["date"][:10] for row in sorted(get_portfolio_valuations("basket_rebalance:test", kind="close"), key=lambda row: row["id"])]
+
+
+def _without(*days):
+    return _by_day({day: price for day, price in WEEK.items() if day not in days})
+
+
+def _ten_oclock(table):
+    from config.config_loader import Config
+    return SimpleNamespace(config=Config.get(), account_key="basket_rebalance:test", data_collector=_by_day(table)(),
+                           portfolio_mgr=SimpleNamespace(initial_capital=1000), _ledger_mode=lambda: "paper")
+
+
+def _intraday(day):
+    from database.repositories import append_portfolio_valuation
+    append_portfolio_valuation(account_key="basket_rebalance:test", mode="paper", day=day, measured_at=datetime.fromisoformat(day + "T10:00"),
+        total_value=999, cash=499, cumulative_return=0, daily_return=0, mdd=0,
+        context={"valuation_kind": "intraday", "positions": [{"symbol": "005930", "quantity": 5}]})
+
+
+@pytest.mark.parametrize("now", [datetime(2026, 11, 16, 8, 50), datetime(2026, 11, 16, 16, 30)])
+def test_a_failed_day_is_filled_before_any_later_day(ledger, now):
+    """12일 시세를 한 번 못 받았다고 13일부터 적으면 12일은 다시 채울 수 없다."""
+    collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)
+    failed = collect_basket_closes(now=now, collector_factory=_without("2026-11-12"))
+    assert failed["rows_saved"] == 0 and [row["day"] for row in failed["recovered"]] == ["2026-11-12"]
+    if now.hour > 15:
+        assert failed["status"] == "unavailable"
+        assert [(row["day"], row["reason"]) for row in failed["baskets"]] == [("2026-11-16", "earlier_close_missing")]
+    collect_basket_closes(now=datetime(2026, 11, 16, 18, 30), collector_factory=_without())
+    assert _closed_days() == ["2026-11-11", "2026-11-12", "2026-11-13", "2026-11-16"]
+
+
+def test_one_blocked_account_is_not_reported_as_completed(ledger, monkeypatch):
+    monkeypatch.setattr("core.basket_rebalancer.BasketRebalancer._load_baskets_config", lambda: {
+        "test": {"enabled": True, "initial_capital": 1000}, "cash": {"enabled": True, "initial_capital": 1000}})
+    collect_basket_closes(now=datetime(2026, 11, 12, 16, 30), collector_factory=_without())
+    result = collect_basket_closes(now=datetime(2026, 11, 16, 16, 30), collector_factory=_without("2026-11-13"))
+    assert result["status"] == "partial" and result["coverage"]["missing"] == 1
+    assert [(row["basket"], row["status"]) for row in result["baskets"]] == [("test", "unavailable"), ("cash", "recorded")]
+
+
+def test_a_day_that_never_gets_a_price_does_not_block_the_record_forever(ledger):
+    """달력에 없던 휴장일이면 종가가 끝내 나오지 않는다. 검증에서 인정하는 기간까지만 기다린다."""
+    import yaml
+    from core.basket_close import RETRY_SESSIONS
+    protocol = yaml.safe_load((Path(__file__).resolve().parents[1] / "config" / "paper_validation.yaml").read_text(encoding="utf-8"))
+    assert RETRY_SESSIONS == protocol["maximum_capture_delay_sessions"]
+    collect_basket_closes(now=datetime(2026, 11, 12, 16, 30), collector_factory=_without())
+    for day in (16, 17):                            # 13일이 막힌 채로 이틀
+        collect_basket_closes(now=datetime(2026, 11, day, 16, 30), collector_factory=_without("2026-11-13"))
+        assert _closed_days() == ["2026-11-12"]
+    collect_basket_closes(now=datetime(2026, 11, 18, 16, 30), collector_factory=_without("2026-11-13"))
+    assert _closed_days() == ["2026-11-12", "2026-11-16", "2026-11-17", "2026-11-18"]
+
+
+def test_the_ten_oclock_run_asks_again_instead_of_reusing_what_it_got(ledger, monkeypatch):
+    """10시 매매 실행은 수집기 하나를 계속 쓴다. 처음 받은 시세에 하루가 빠져 있으면 새로 받아야 채워진다."""
+    from config.config_loader import Config
+    from core.data_collector import DataCollector
+    collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)
+    answers = []
+
+    def download(self, symbol, start, end):
+        answers.append((start, end))
+        days = [day for day in WEEK if start <= day <= end and not (day == "2026-11-13" and len(answers) < 3)]
+        self._record_source(symbol, "FinanceDataReader")
+        return pd.DataFrame({"close": [WEEK[day] for day in days]}, index=pd.to_datetime(days))
+
+    monkeypatch.setattr(DataCollector, "_fetch_korean_stock_uncached", download)
+    monkeypatch.setattr(DataCollector, "is_regular_close", lambda self, symbol, day: True)
+    basket = _ten_oclock({})
+    basket.data_collector = DataCollector(Config.get())
+    _intraday("2026-11-18")
+    assert finalize_basket_closes(basket, datetime(2026, 11, 19, 10, 9)) == list(WEEK)
+    assert _closed_days() == ["2026-11-11", *WEEK]
+
+
+def test_one_failed_request_never_leaves_a_day_empty(ledger):
+    """며칠 꺼져 있다 켜면 밀린 날을 한꺼번에 받는다. 요청 하나가 끊겼다고 그날을 비우면 안 된다."""
+    collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)
+    asked = []
+
+    def flaky():
+        source = _without()()
+
+        def fetch(symbol, start, end):
+            asked.append(start)
+            if asked.count(start) == 1:             # 날마다 첫 요청은 끊긴다
+                raise ConnectionError("down")
+            return source.fetch_korean_stock(symbol, start, end)
+
+        return SimpleNamespace(fetch_korean_stock=fetch, get_last_source_info=source.get_last_source_info)
+
+    collect_basket_closes(now=datetime(2026, 11, 18, 16, 30), collector_factory=flaky)
+    assert _closed_days() == ["2026-11-11", *WEEK]
+    assert asked == [day for day in WEEK for _ in range(2)]
+
+
+def test_the_ten_oclock_run_fills_the_day_the_computer_was_off_first(ledger):
+    """12일은 컴퓨터가 꺼져 있었고 13일은 10시 실행만 돌았다. 13일만 적으면 12일이 영영 빈다."""
+    collect_basket_closes(now=datetime(2026, 11, 11, 16, 30), collector_factory=prices)
+    _intraday("2026-11-13")
+    held = {day: price for day, price in WEEK.items() if day != "2026-11-12"}
+    assert finalize_basket_closes(_ten_oclock(held), datetime(2026, 11, 16, 10, 9)) == []
+    assert _closed_days() == ["2026-11-11"]
+    with ledger.get_session() as session:
+        note = session.query(ledger.OperationEvent).filter_by(event_type="CLOSE_VALUATION_MISSING_PRICE").one()
+        assert note.detail == "2026-11-12:ValueError"
+    assert finalize_basket_closes(_ten_oclock(WEEK), datetime(2026, 11, 16, 10, 9)) == ["2026-11-12", "2026-11-13"]
+
+
+def test_a_given_up_day_is_never_inserted_behind_later_closes(ledger):
+    """뒤늦게 끼워 넣으면 이미 적은 다음 날 기록까지 검증에서 실패한다."""
+    collect_basket_closes(now=datetime(2026, 11, 12, 16, 30), collector_factory=_without())
+    _intraday("2026-11-13")
+    collect_basket_closes(now=datetime(2026, 11, 18, 16, 30), collector_factory=_without("2026-11-13"))
+    assert finalize_basket_closes(_ten_oclock(WEEK), datetime(2026, 11, 19, 10, 9)) == []
+    assert _closed_days() == ["2026-11-12", "2026-11-16", "2026-11-17", "2026-11-18"]
+
+
+def test_the_first_close_comes_from_the_intraday_record_and_the_rest_follow_in_order(ledger):
+    _intraday("2026-11-12")
+    _intraday("2026-11-16")
+    assert finalize_basket_closes(_ten_oclock(WEEK), datetime(2026, 11, 17, 10, 9)) == ["2026-11-12", "2026-11-13", "2026-11-16"]
+    assert _closed_days() == ["2026-11-12", "2026-11-13", "2026-11-16"]

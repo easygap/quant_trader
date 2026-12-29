@@ -27,7 +27,7 @@ import numpy as np
 import pandas as pd
 
 from core.allocation_sim import TREND_LOOKBACKS, simulate, trend_scores
-from core.holding_watch import watch_account
+from core.holding_watch import still_held, watch_account
 from core.http_session import session
 from core.krx_session import krx_session_hours, previous_krx_session
 from core.market_regime_board import stress_level, trend_votes
@@ -364,7 +364,8 @@ def _won(eok: float) -> str:
 def summary_lines(board: Mapping[str, Any]) -> list[str]:
     """알림에 넣을 요약. 시장 문장에 최근 한 달 가장 좋았던 투자 방식과 가장 나빴던 방식을 붙인다."""
     lines = list(board.get("headline") or [])
-    styles = sorted((s for s in board.get("styles") or [] if s["returns"].get("month") is not None),
+    # 가격이 빠진 ETF를 쓰는 방식은 수익률 없이 들어온다.
+    styles = sorted((s for s in board.get("styles") or [] if (s.get("returns") or {}).get("month") is not None),
                     key=lambda s: s["returns"]["month"])
     if len(styles) > 1:
         lines.append(f"투자 방식 {len(styles)}가지 중 최근 한 달 1등은 '{styles[-1]['name']}'({styles[-1]['returns']['month']:+.1f}%), "
@@ -652,19 +653,18 @@ def fetch_etf_sizes(symbols: set[str], *, get=None) -> dict[str, dict[str, float
         return {}
 
 
+def read_sizes(directory: str | Path, day: str) -> dict[str, dict]:
+    """그날 저장해 둔 ETF 주식 수. 파일이 없으면 비어 있다."""
+    try:
+        return json.loads((Path(directory) / "history" / f"{day}.json").read_text(encoding="utf-8")).get("etf_sizes") or {}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
 def read_past_sizes(directory: str | Path, sessions: list[str]) -> dict[str, dict]:
-    """며칠 전에 저장해 둔 ETF 주식 수. 그날 파일이 없으면 비워 둔다."""
-    out = {}
-    for name, count in MONEY_SESSIONS.items():
-        if len(sessions) <= count:
-            continue
-        try:
-            saved = json.loads((Path(directory) / "history" / f"{sessions[-1 - count]}.json").read_text(encoding="utf-8"))
-            if saved.get("etf_sizes"):
-                out[name] = saved["etf_sizes"]
-        except (OSError, ValueError, AttributeError):
-            continue
-    return out
+    """1주와 1달 전에 저장해 둔 ETF 주식 수. 그날 기록이 없으면 넣지 않는다."""
+    past = {name: read_sizes(directory, sessions[-1 - count]) for name, count in MONEY_SESSIONS.items() if len(sessions) > count}
+    return {name: sizes for name, sizes in past.items() if sizes}
 
 
 def _rules_changed(config: Mapping[str, Any], directory: str | Path) -> bool:
@@ -697,6 +697,20 @@ def _database_path() -> Path:
     return raw if raw.is_absolute() else ROOT / raw
 
 
+def _keep_checks(board: dict, before: Mapping[str, Any], trades: list[dict] | None) -> dict:
+    """이번에 계산하지 못한 보유 종목은 앞서 저장한 점검 결과를 그 날짜와 함께 남긴다. 빼면 손절 경고가 사라진다."""
+    for key, account in (board.get("holdings") or {}).items():
+        old = (before.get("holdings") or {}).get(key) or {}
+        if not old or any(old.get(k) != account[k] for k in ("stop_pct", "basis", "benchmark")):
+            continue                                    # 손절 규칙이 바뀌었으면 예전 계산은 쓸 수 없다
+        done = {row["symbol"] for row in account["holdings"]}
+        rows = [{"as_of": old["as_of"], **row} for row in old["holdings"] if row["symbol"] not in done]
+        if trades is not None:
+            rows = still_held(rows, [t for t in trades if t["account_key"] == key])
+        account["holdings"] = sorted([*account["holdings"], *rows], key=lambda r: r["relative_pct"])
+    return board
+
+
 def collect_market_board(config: dict | None = None, *, now: datetime | None = None, collector=None, flow_get=None,
                          funds_post=None, size_get=None, background_get=None, db_path: str | Path | None = None,
                          directory: str | Path | None = None) -> dict:
@@ -713,10 +727,10 @@ def collect_market_board(config: dict | None = None, *, now: datetime | None = N
     try:
         trades = read_trades(db_path or _database_path())
     except (OSError, sqlite3.Error, ValueError) as exc:
-        trades = []
+        trades = None
         issues.append(f"매매 기록을 읽지 못했습니다({type(exc).__name__})")
     etfs = [str(r["symbol"]) for r in [*config["assets"], *config["themes"]]]
-    symbols = etfs + sorted({str(t["symbol"]) for t in trades} - set(etfs))
+    symbols = etfs + sorted({str(t["symbol"]) for t in trades or []} - set(etfs))
     frames, failures = _fetch_prices(symbols, begin, expected, holidays, collector, etfs=set(etfs))
     baskets = (load_yaml(str(ROOT / "config" / "baskets.yaml")) or {}).get("baskets") or {}
     names = {str(s): n for b in baskets.values() for s, n in (b.get("holding_names") or {}).items()}
@@ -728,16 +742,19 @@ def collect_market_board(config: dict | None = None, *, now: datetime | None = N
         (date.fromisoformat(expected) - timedelta(days=45)).isoformat(), expected, holidays)]
     flows = fetch_flows(sessions[-FLOW_SESSIONS:], get=flow_get)
     watched = set(etfs) | {str(s) for side in ("up", "down") for s in config["speculation"][side]}
-    if _rules_changed(config, directory or board_directory()):
+    folder = directory or board_directory()
+    # ETF 주식 수는 지난 날짜 것을 다시 받을 수 없다. 이번에 못 받은 종목은 같은 날 먼저 저장해 둔 값을 쓴다.
+    sizes = {**read_sizes(folder, expected), **fetch_etf_sizes(watched, get=size_get)}
+    if _rules_changed(config, folder):
         issues.append("투자 방식 규칙이 바뀌었는데 비교 시작일(styles_since)이 예전 날짜입니다")
-    return build_market_board(
+    board = build_market_board(
         config, frames, now=now, holidays=holidays, flows=flows, trades=trades, trade_names=names,
         domestic=set(symbols) - taxed - foreign, issues=[*issues, *failures],
-        funds=fetch_funds(expected, post=funds_post), sizes=fetch_etf_sizes(watched, get=size_get),
-        past_sizes=read_past_sizes(directory or board_directory(), sessions),
+        funds=fetch_funds(expected, post=funds_post), sizes=sizes, past_sizes=read_past_sizes(folder, sessions),
         background=fetch_background([r["series"] for r in config["background"]], expected, get=background_get),
         baskets={f"basket_rebalance:{name}": b for name, b in baskets.items() if b.get("enabled")},
     )
+    return _keep_checks(board, read_market_board(Path(folder) / "latest.json", now=now), trades)
 
 
 def save_market_board(board: dict, directory: str | Path | None = None) -> Path:

@@ -1,8 +1,11 @@
 """오늘의 시장: 미래 값을 쓰지 않고, 빠진 자료를 숨기지 않으며, 주문과 이어지지 않는다."""
 import copy
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -334,6 +337,83 @@ def test_collection_joins_every_source_without_network(tmp_path):
     assert set(board["etf_sizes"]) == set(SIZES) and board["speculation"]["status"] == "collecting"
     assert "비밀주소" not in json.dumps(board, ensure_ascii=False)
     assert {"T3 가격 조회 실패(RuntimeError)", "매매 기록을 읽지 못했습니다(FileNotFoundError)", "예탁금과 신용융자 잔고를 받지 못했습니다"} <= set(board["issues"])
+
+
+def test_share_counts_saved_earlier_that_day_survive_a_failed_request(tmp_path):
+    """지난 날짜의 주식 수는 다시 받을 수 없다. 저녁 조회가 실패해도 낮에 저장한 값은 남아야 한다."""
+    class Collector:
+        def fetch_korean_stock(self, symbol, start, end):
+            return frame(STEPS.get(symbol, 0.0)).reset_index(names="date")
+
+    def collect(**sizes):
+        listing = {"result": {"etfItemList": [{"itemcode": s, "nowVal": 100, "marketSum": size} for s, size in sizes.items()]}}
+        return mb.collect_market_board(
+            copy.deepcopy(CONFIG), now=NOW, collector=Collector(), flow_get=lambda _url: {}, funds_post=lambda *_: {"ds1": []},
+            size_get=lambda _url: listing, background_get=lambda _name: "", db_path=tmp_path / "없음.db", directory=tmp_path)
+
+    first = collect(**dict.fromkeys(SIZES, 10))
+    mb.save_market_board(first, tmp_path)
+    failed = collect()
+    assert failed["etf_sizes"] == first["etf_sizes"] and "ETF 순자산을 받지 못했습니다" not in failed["issues"]
+    mb.save_market_board(collect(UP1=20), tmp_path)                        # 한 종목만 새로 받았다
+    saved = mb.read_sizes(tmp_path, "2026-12-21")
+    assert set(saved) == set(SIZES) and saved["UP1"]["size_eok"] == 20 and saved["UP2"] == first["etf_sizes"]["UP2"]
+
+
+def test_a_holding_without_a_price_keeps_its_last_check(tmp_path, monkeypatch):
+    """보유 종목 하나의 시세나 매매 기록을 한 번 못 읽었다고 손절 경고까지 지우면 안 된다."""
+    key, db = "basket_rebalance:kr_diversified_hold", tmp_path / "ledger.db"
+    with closing(sqlite3.connect(db)) as ledger:
+        ledger.execute("CREATE TABLE trade_history(id INTEGER PRIMARY KEY, mode TEXT, executed_at TEXT, symbol TEXT, "
+                       "action TEXT, quantity INTEGER, price REAL, reason TEXT, account_key TEXT)")
+        ledger.executemany("INSERT INTO trade_history(mode, executed_at, symbol, action, quantity, price, account_key) VALUES('paper',?,?,'BUY',1,?,?)",
+                           [("2026-12-01 10:08:00", "005930", 130.0, key), ("2026-12-01 10:08:00", "035420", 100.0, key)])
+        ledger.commit()
+
+    def collect(day, *broken, db_path=db):
+        def fetch(symbol, start, end):
+            if symbol in broken:
+                raise ConnectionError("down")
+            return frame(STEPS.get(symbol, 0.0)).loc[:end].reset_index(names="date")
+
+        board = mb.collect_market_board(
+            copy.deepcopy(CONFIG), now=NOW.replace(day=day), collector=SimpleNamespace(fetch_korean_stock=fetch), flow_get=lambda _url: {},
+            funds_post=lambda *_: {"ds1": []}, size_get=lambda _url: {}, background_get=lambda _name: "", db_path=db_path, directory=tmp_path)
+        mb.save_market_board(board, tmp_path)
+        return {row["symbol"]: (row["stage"], row.get("as_of")) for row in board["holdings"][key]["holdings"]}
+
+    assert collect(22) == {"005930": ("warn", None), "035420": ("ok", None)}
+    assert collect(23, "005930") == {"005930": ("warn", "2026-12-21"), "035420": ("ok", None)}
+    assert collect(23, "005930") == {"005930": ("warn", "2026-12-21"), "035420": ("ok", None)}      # 다시 못 받아도 처음 날짜 그대로다
+    assert collect(23, db_path=tmp_path / "없음.db") == {"005930": ("warn", "2026-12-21"), "035420": ("ok", "2026-12-22")}
+    assert collect(23) == {"005930": ("warn", None), "035420": ("ok", None)}
+    with closing(sqlite3.connect(db)) as ledger:
+        ledger.execute("INSERT INTO trade_history(mode, executed_at, symbol, action, quantity, price, account_key) VALUES('paper','2026-12-23 10:08:00','005930','SELL',1,100,?)", (key,))
+        ledger.commit()
+    assert collect(23, "005930") == {"035420": ("ok", None)}                # 판 종목은 남기지 않는다
+
+
+def test_a_failed_collection_keeps_the_last_usable_board(tmp_path, monkeypatch, capsys):
+    """KODEX 200 시세를 한 번 못 받았다고 화면을 비우면 손절 경고까지 사라진다."""
+    from tools import market_board as tool
+
+    monkeypatch.setenv("QUANT_MARKET_BOARD_DIR", str(tmp_path))
+    monkeypatch.setattr("sys.argv", ["market_board.py"])
+    broken = frames()
+    del broken["069500"]
+    monkeypatch.setattr(mb, "collect_market_board", lambda: build(broken))
+    assert tool.main() == 1 and mb.read_market_board()["status"] == "unavailable"      # 남길 자료가 없으면 실패를 그대로 적는다
+    saved = mb.save_market_board(build()).read_bytes()
+    assert tool.main() == 1 and (tmp_path / "latest.json").read_bytes() == saved
+    assert "앞서 저장한 자료를 그대로 둡니다" in capsys.readouterr().out
+
+
+def test_summary_survives_a_style_whose_etf_has_no_price():
+    prices = frames()
+    del prices["148070"]
+    board = build(prices)
+    assert board["status"] == "partial" and [s["status"] for s in board["styles"]] == ["ready", "unavailable", "ready"]
+    assert "투자 방식 2가지" in mb.summary_lines(board)[-1]
 
 
 def test_order_code_never_reads_the_board():

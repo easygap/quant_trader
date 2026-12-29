@@ -32,6 +32,7 @@ def test_daily_run_persists_and_duplicate_does_not_refetch(monkeypatch, tmp_path
     assert run.call_count == JOBS
     assert len(list((tmp_path / "runs").glob("*.json"))) == 1
     assert all(c.kwargs["timeout"] <= 300 and c.kwargs["stdout"] == subprocess.DEVNULL for c in run.call_args_list)
+    assert all(c.kwargs["env"]["PYTHONIOENCODING"] == "utf-8" for c in run.call_args_list)
 
 
 def test_failure_continues_remaining_jobs_without_false_health(monkeypatch, tmp_path):

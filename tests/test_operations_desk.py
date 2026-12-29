@@ -1,7 +1,7 @@
 """할 일 목록: 비중이 며칠째 벗어났는지, 기한, 임시 설정, 계좌 상태, 일정."""
 import ast
 import copy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -144,20 +144,82 @@ def test_missing_deposits_are_one_task(config):
     assert "9월, 10월, 11월" in task["title"] and "300,000원" in task["detail"]
 
 
-def _board(stage, relative):
-    row = {"symbol": "A", "name": "가", "stage": stage, "relative_pct": relative, "return_pct": relative, "market_pct": 0.0, "room_pct": -5.0}
-    return {"holdings": {"basket_rebalance:h": {"as_of": "2026-12-21", "stop_pct": 25.0, "holdings": [row], "reentry": [], "issues": []}}}
+def _trade(day, action, number=1):
+    return {"id": number, "executed_at": f"{day} 10:08:00", "symbol": "A", "action": action, "quantity": 1, "price": 100.0, "reason": ""}
+
+
+BOUGHT = [_trade("2026-12-01", "BUY")]
+
+
+def _board(stage, relative, *, status="ready", **changes):
+    row = {"symbol": "A", "name": "가", "since": "2026-12-01", "stage": stage, "relative_pct": relative, "return_pct": relative,
+           "market_pct": 0.0, "room_pct": -5.0, **changes}
+    return {"status": status, "holdings": {
+        "basket_rebalance:h": {"as_of": "2026-12-21", "stop_pct": 25.0, "holdings": [row], "reentry": [], "issues": []}}}
+
+
+def _watched(config, board, trades=BOUGHT):
+    result = _build(config, accounts=[_account(trades=trades)], board=board)
+    return [t for t in result["todos"] if t["id"].startswith("watch:")], result["accounts"][0]["holdings"]
 
 
 def test_a_written_review_quiets_the_first_stage_only(config):
     noted = {**config, "holding_notes": [{"symbol": "A", "date": date(2026, 12, 20), "why": "업황 둔화"}]}
-    watched = lambda c, *a: [t["title"] for t in _build(c, board=_board(*a))["todos"] if t["id"].startswith("watch:")]
+    watched = lambda c, *a: [t["title"] for t in _watched(c, _board(*a))[0]]
     assert watched(config, "ok", -3.0) == []
     assert "점검" in watched(config, "review", -16.0)[0]
     assert watched(noted, "review", -16.0) == []
     assert "손절 임박" in watched(noted, "warn", -21.0)[0]
     old = {**config, "holding_notes": [{"symbol": "A", "date": date(2026, 6, 1), "why": "업황 둔화"}]}
     assert watched(old, "review", -16.0)                    # 석 달이 지난 기록은 다시 쓴다
+
+
+@pytest.mark.parametrize("later", [[_trade("2026-12-22", "SELL", 2)], [_trade("2026-12-22", "SELL", 2), _trade("2026-12-22", "BUY", 3)]])
+def test_a_stock_sold_after_the_table_was_made_leaves_the_list(config, later):
+    """점검표는 전날 종가로 만든다. 아침에 손절한 종목을 같은 날 알림이 '손절 기준 도달'이라고 하면 안 된다."""
+    board = _board("stop", -26.0)
+    assert len(_watched(config, board)[0]) == 1
+    assert _watched(config, board, list(reversed(BOUGHT + later))) == ([], [])      # DB는 최근 매매부터 준다
+
+
+def test_accounts_read_from_the_database_know_what_is_still_held(config, tmp_path, monkeypatch):
+    import database.models as models
+    from config.config_loader import Config
+    monkeypatch.setenv("QUANT_DB_PATH", str(tmp_path / "desk.db"))
+    monkeypatch.setattr(Config, "_instance", None)
+    for field in ("_engine", "_ScopedSession", "_SessionFactory"):
+        monkeypatch.setattr(models, field, None)
+    models.init_database()
+    monkeypatch.setattr("core.basket_rebalancer.BasketRebalancer._load_baskets_config", lambda: {"h": {**HOLD, "enabled": True, "name": "대형주"}})
+
+    def add(day, action):
+        with models.get_session() as session:
+            session.add(models.TradeHistory(account_key="basket_rebalance:h", mode="paper", symbol="A", action=action, quantity=1, price=100,
+                                            total_amount=100, executed_at=datetime.fromisoformat(f"{day}T10:08:00")))
+            session.commit()
+
+    def warned():
+        return [t for t in _build(config, accounts=desk.read_accounts(today=TODAY), board=_board("stop", -26.0))["todos"] if t["id"] == "watch:A"]
+
+    add("2026-12-01", "BUY")
+    assert len(warned()) == 1
+    add("2026-12-22", "SELL")
+    assert warned() == []
+    models._engine.dispose()
+
+
+def test_an_old_table_says_which_close_it_used(config):
+    assert "12월 21일" not in _watched(config, _board("warn", -21.0))[0][0]["title"]
+    assert _watched(config, _board("warn", -21.0, status="stale"))[0][0]["title"] == "가: 손절 임박 (12월 21일 종가 기준 시장 대비 -21.0%)"
+    kept = _board("warn", -21.0, as_of="2026-12-18")                                 # 그 종목만 시세를 못 받았다
+    assert _watched(config, kept)[0][0]["title"] == "가: 손절 임박 (12월 18일 종가 기준 시장 대비 -21.0%)"
+
+
+def test_an_account_measured_from_its_purchase_price_has_no_market_comparison(config):
+    """시장과 비교하지 않는 계좌에는 시장 수익률이 없다. 그 때문에 할 일 전체가 사라지면 안 된다."""
+    task = _watched(config, _board("review", -13.0, market_pct=None, room_pct=-8.0))[0][0]
+    assert task["title"] == "가: 점검 (매수 후 -13.0%)" and task["detail"].startswith("여기서 8.0% 더 빠지면 자동으로 손절합니다.")
+    assert "시장" not in task["detail"] and "KODEX" not in task["detail"]
 
 
 # --- 계좌 상태 -------------------------------------------------------

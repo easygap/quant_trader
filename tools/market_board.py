@@ -21,7 +21,14 @@ def main() -> int:
     from core.market_board import collect_market_board, read_market_board, save_market_board
 
     if not args.show:
-        save_market_board(collect_market_board())
+        fresh = collect_market_board()
+        if fresh["status"] == "unavailable" and read_market_board()["status"] in {"ready", "partial", "stale"}:
+            # 빈 자료로 덮으면 화면의 시세와 함께 손절 경고도 사라진다.
+            print("시세를 받지 못해 앞서 저장한 자료를 그대로 둡니다.")
+            for issue in fresh["issues"]:
+                print(f"! {issue}")
+            return 1
+        save_market_board(fresh)
     board = read_market_board()
     print(f"오늘의 시장 | {board.get('as_of') or '데이터 없음'} 종가 기준 | {board['status']}")
     for line in board.get("headline") or []:
