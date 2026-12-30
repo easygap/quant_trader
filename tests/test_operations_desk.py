@@ -115,6 +115,8 @@ def test_a_persistent_gap_becomes_a_task_and_then_overdue(config, sessions, stat
 
 
 def test_items_move_up_as_their_due_date_approaches(config):
+    for item in config["items"]:
+        item.pop("done", None)                                # 실제 목록에서 끝낸 일이 늘어도 기한 계산만 본다
     today = date(2026, 12, 29)
     states = {t["id"]: t["state"] for t in _build(config, today)["todos"]}
     assert states["krx-site-change"] == "overdue" and states["smtp-password"] == "open"
